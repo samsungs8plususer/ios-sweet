@@ -1,0 +1,64 @@
+--- a/bsd/dev/sweet_touch.c
++++ b/bsd/dev/sweet_touch.c
+@@ -599,17 +599,57 @@
+ 	int fe2 = touch_read(0x38, 0x9f, false, &fid2, 1);
+ 	printf("SWEET TOUCH: probe 0x38 err=%d/%d chip-id=%02x:%02x irq=%#x\n",
+ 	    fe1, fe2, fid1, fid2, st.irq_status);
++	/*
++	 * Cross-check against a working Linux kernel on the same phone (Axion 2.9 in
++	 * OrangeFox): GT9896 reports PID 9896, VID 03 02 00 0c, sensor id 01.
++	 * Short Goodix reads show whether multi-byte reads return the right data.
++	 */
++	uint8_t gvid[8] = {0}, gsid = 0;
++	int ge2 = touch_read(0x5d, 0x402a, true, gvid, sizeof(gvid));
++	int ge3 = touch_read(0x5d, 0x402f, true, &gsid, 1);
++	printf("SWEET TOUCH: probe 0x5d vid(err %d)=%02x %02x %02x %02x %02x %02x %02x %02x sensor-id(err %d)=%02x (Linux: 03 02 00 0c / 01)\n",
++	    ge2, gvid[0], gvid[1], gvid[2], gvid[3], gvid[4], gvid[5], gvid[6], gvid[7], ge3, gsid);
++	/* Extra read-only Focaltech registers: firmware, vendor, first bytes of the report. */
++	uint8_t ffw = 0, fven = 0, frep[16] = {0};
++	int fe3 = touch_read(0x38, 0xa6, false, &ffw, 1);
++	int fe4 = touch_read(0x38, 0xa8, false, &fven, 1);
++	int fe5 = touch_read(0x38, 0, false, frep, sizeof(frep));
++	printf("SWEET TOUCH: probe 0x38 fw=%02x(err %d) vendor=%02x(err %d) report(err %d)=%02x %02x %02x %02x %02x %02x %02x %02x\n",
++	    ffw, fe3, fven, fe4, fe5, frep[0], frep[1], frep[2], frep[3], frep[4], frep[5], frep[6], frep[7]);
+ 	st.probing = false;
+ 	bool goodix = !ge && gid[0] == '9' && gid[1] == '8' && gid[2] == '9' && gid[3] == '6';
+ 	bool fts = !fe1 && !fe2 && fid1 == 0x54 && fid2 == 0x52;
+-	if (st.dead || goodix == fts) {
+-		printf("SWEET TOUCH: no unique supported IC (goodix=%d fts=%d dead=%d); stopping\n",
++	/* Boot-arg sweettouchic: 0 = auto, 1 = force the Goodix protocol, 2 = force Focaltech. */
++	int ic = 0;
++	bool pick_goodix = false;
++	(void)PE_parse_boot_argn("sweettouchic", &ic, sizeof(ic));
++	if (st.dead) {
++		printf("SWEET TOUCH: bus dead (goodix=%d fts=%d dead=%d); stopping\n",
+ 		    goodix, fts, st.dead);
+ 		goto out;
+ 	}
+-	st.kind = goodix ? TOUCH_GOODIX : TOUCH_FTS;
++	if (ic == 1 || ic == 2) {
++		pick_goodix = (ic == 1);
++		printf("SWEET TOUCH: sweettouchic=%d forces %s (goodix=%d fts=%d)\n",
++		    ic, pick_goodix ? "Goodix" : "Focaltech", goodix, fts);
++	} else if (goodix != fts) {
++		pick_goodix = goodix;
++	} else if (goodix && fts) {
++		/*
++		 * Both identity checks passed. Linux on the same phone (aftermarket in-cell
++		 * LCD) identifies the touch IC as Goodix GT9896, so prefer Goodix.
++		 */
++		pick_goodix = true;
++		printf("SWEET TOUCH: both ICs answered (goodix=%d fts=%d); using Goodix, sweettouchic=2 forces Focaltech\n",
++		    goodix, fts);
++	} else {
++		printf("SWEET TOUCH: no supported IC (goodix=%d fts=%d dead=%d); sweettouchic=1|2 forces a protocol\n",
++		    goodix, fts, st.dead);
++		goto out;
++	}
++	st.kind = pick_goodix ? TOUCH_GOODIX : TOUCH_FTS;
+ 	printf("SWEET TOUCH: selected %s, 1080x2400, poll=10ms irq-hint=%d\n",
+-	    goodix ? "GT9896 Yellowstone" : "Focaltech 54:52", st.irq_hint);
++	    pick_goodix ? "GT9896 Yellowstone" : "Focaltech", st.irq_hint);
+ 	unsigned errors = 0, ticks = 0;
+ 	while (!st.dead) {
+ 		/* Optional IRQ hint still reads every 100ms, and always while down. */
