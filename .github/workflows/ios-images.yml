@@ -38,6 +38,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install tools
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
@@ -49,11 +51,12 @@ jobs:
           sudo chmod +x /usr/local/bin/mkbootimg
           awk --version | head -1
           mkbootimg --help | head -2
-          # blacktop/ipsw, used to unwrap the IMG4 device tree
-          url=$(curl -fsSL https://api.github.com/repos/blacktop/ipsw/releases/latest \
-            | jq -r '.assets[] | select(.name | test("linux_x86_64\\.tar\\.gz$")) | .browser_download_url' | head -1)
-          echo "ipsw tool: $url"
-          curl -fsSL "$url" | sudo tar xz -C /usr/local/bin ipsw
+          # blacktop/ipsw, used to unwrap the IMG4 device tree. The pattern is anchored
+          # on "ipsw_" so it cannot pick the separate "ipswd_" daemon archive.
+          mkdir -p /tmp/ipsw-dl
+          gh release download -R blacktop/ipsw -p 'ipsw_*_linux_x86_64.tar.gz' -D /tmp/ipsw-dl
+          ls -l /tmp/ipsw-dl
+          sudo tar xzf /tmp/ipsw-dl/ipsw_*_linux_x86_64.tar.gz -C /usr/local/bin ipsw
           ipsw version
 
       - name: Check the DTB you uploaded
@@ -81,7 +84,7 @@ jobs:
           echo "IPSW_URL=$IPSW_URL" | tee -a "$GITHUB_ENV"
           mkdir -p research/ipsw-x
           python3 tools/remotezip.py "$IPSW_URL" DeviceTree.d22ap.im4p research/ipsw-x/dt
-          ipsw img4 im4p extract research/ipsw-x/dt/Firmware/all_flash/DeviceTree.d22ap.im4p -o research/ipsw-x/d22ap.adt
+          ipsw img4 im4p extract research/ipsw-x/dt/Firmware/all_flash/DeviceTree.d22ap.im4p --output research/ipsw-x/d22ap.adt
           ls -l research/ipsw-x/d22ap.adt
 
       - name: Build payload and boot image
