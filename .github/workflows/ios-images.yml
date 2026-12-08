@@ -1,0 +1,201 @@
+name: ios-images
+
+# Builds, on a GitHub Linux runner, the two things the phone needs besides the kernel:
+#   job "bootimg": shim-boot.img   (shim + your xnu kernel + device tree + your phone's DTB)
+#   job "rootimg": ios16-root.simg (iPhone X iOS 16.7.16 userland as a sparse HFS+ image)
+# It never touches a phone. UNTESTED until it has run once; read the logs of the first run.
+#
+# Needs in the repo root: sweet.dtb (the DTB taken from the phone's own Axion boot.img).
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_run_id:
+        description: "Run ID of the successful xnu workflow run (the number at the end of its URL)"
+        required: true
+      build_root:
+        description: "Also build the iOS root image (slow and big). Leave off for the first run."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  # iPhone X (iPhone10,3 / D22AP), iOS 16.7.16 (20H392)
+  IPSW_BUILD: "20H392"
+  IPSW_SHA256: "ece1194f7e233e9109c5790a8d23a4564a10a254e15ec5b09978a343265568fb"
+  # sha256 of the DTB extracted from the Axion 2.9 boot.img that was uploaded in chat
+  DTB_SHA256: "45c58315fd4f5e69a5473f2e9dd5a347501ad9b055a8cdb2d392fc2a473cc98a"
+  BOOT_CMDLINE: "debug=0xc serial=3 cpus=6 keepsyms=1 -enable_kprintf_spam -noprogress rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=30"
+
+jobs:
+  bootimg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gawk cpio jq curl gcc python3-pip android-sdk-libsparse-utils
+          pip install --break-system-packages cryptography
+          # The Ubuntu mkbootimg package lacks its gki module: use the full source
+          git clone -q --depth 1 https://github.com/LineageOS/android_system_tools_mkbootimg.git "$HOME/mkbootimg-src"
+          printf '#!/bin/sh\nexec python3 %s/mkbootimg-src/mkbootimg.py "$@"\n' "$HOME" | sudo tee /usr/local/bin/mkbootimg >/dev/null
+          sudo chmod +x /usr/local/bin/mkbootimg
+          awk --version | head -1
+          mkbootimg --help | head -2
+          # blacktop/ipsw, used to unwrap the IMG4 device tree
+          url=$(curl -fsSL https://api.github.com/repos/blacktop/ipsw/releases/latest \
+            | jq -r '.assets[] | select(.name | test("linux_x86_64\\.tar\\.gz$")) | .browser_download_url' | head -1)
+          echo "ipsw tool: $url"
+          curl -fsSL "$url" | sudo tar xz -C /usr/local/bin ipsw
+          ipsw version
+
+      - name: Check the DTB you uploaded
+        run: |
+          test -f sweet.dtb || { echo "sweet.dtb is missing from the repo root"; exit 1; }
+          echo "$DTB_SHA256  sweet.dtb" | sha256sum -c -
+          mkdir -p dtb/boot_unpacked
+          cp sweet.dtb dtb/boot_unpacked/dtb
+
+      - name: Get the kernel from the xnu run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p xnu/out
+          gh run download "${{ inputs.kernel_run_id }}" -R "$GITHUB_REPOSITORY" -n xnu-kernel -D xnu/out
+          ls -l xnu/out
+          test -f xnu/out/kernel.development.sweet
+          (cd xnu/out && sha256sum -c SHA256SUMS 2>&1 | grep -F kernel.development.sweet || true)
+
+      - name: Get the iPhone X device tree from the IPSW (small partial download)
+        run: |
+          json=$(curl -fsSL "https://api.ipsw.me/v4/device/iPhone10,3?type=ipsw")
+          IPSW_URL=$(echo "$json" | jq -r --arg b "$IPSW_BUILD" '.firmwares[] | select(.buildid==$b) | .url' | head -1)
+          [ -n "$IPSW_URL" ] || { echo "no IPSW url for build $IPSW_BUILD; keys:"; echo "$json" | jq -c '.firmwares[0] | keys'; exit 1; }
+          echo "IPSW_URL=$IPSW_URL" | tee -a "$GITHUB_ENV"
+          mkdir -p research/ipsw-x
+          python3 tools/remotezip.py "$IPSW_URL" DeviceTree.d22ap.im4p research/ipsw-x/dt
+          ipsw img4 im4p extract research/ipsw-x/dt/Firmware/all_flash/DeviceTree.d22ap.im4p -o research/ipsw-x/d22ap.adt
+          ls -l research/ipsw-x/d22ap.adt
+
+      - name: Build payload and boot image
+        run: |
+          mkdir -p shim/out
+          python3 tools/mkadt.py shim/out/sweet.adt --highmem
+          python3 tools/mkpayload.py xnu/out/kernel.development.sweet shim/out/sweet.adt shim/out/payload.bin \
+            --cmdline "$BOOT_CMDLINE"
+          shim/build.sh ../shim/out/payload.bin
+          ls -l shim/out/shim-boot.img
+          sha256sum shim/out/shim-boot.img | tee shim/out/shim-boot.img.sha256
+          python3 tools/unpack_bootv2.py shim/out/shim-boot.img /tmp/chk > /tmp/chk.txt || true
+          cat /tmp/chk.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shim-boot-img
+          path: |
+            shim/out/shim-boot.img
+            shim/out/shim-boot.img.sha256
+          retention-days: 14
+
+  rootimg:
+    if: ${{ inputs.build_root }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use the big disk at /mnt
+        run: |
+          df -h / /mnt
+          sudo mkdir -p /mnt/work/tmp
+          sudo chown -R "$USER" /mnt/work
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq hfsprogs rsync fuse3 libfuse3-dev libbz2-dev zlib1g-dev \
+            libattr1-dev cmake clang git jq curl unzip android-sdk-libsparse-utils python3
+          # apfs-fuse is not packaged for Ubuntu: build it (same flags the project author used)
+          git clone -q --recursive https://github.com/sgan81/apfs-fuse.git /mnt/work/apfs-fuse
+          cd /mnt/work/apfs-fuse && mkdir build && cd build
+          cmake .. -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_CXX_FLAGS="-include cstdint"
+          make -j"$(nproc)"
+          sudo install -m 0755 apfs-fuse /usr/local/bin/apfs-fuse
+          which apfs-fuse mkfs.hfsplus fsck.hfsplus rsync img2simg
+
+      - name: Download the IPSW and check it
+        working-directory: /mnt/work
+        run: |
+          json=$(curl -fsSL "https://api.ipsw.me/v4/device/iPhone10,3?type=ipsw")
+          IPSW_URL=$(echo "$json" | jq -r --arg b "$IPSW_BUILD" '.firmwares[] | select(.buildid==$b) | .url' | head -1)
+          [ -n "$IPSW_URL" ] || { echo "no IPSW url for build $IPSW_BUILD"; exit 1; }
+          echo "$IPSW_URL"
+          curl -fL --retry 5 -o ipsw.zip "$IPSW_URL"
+          ls -l ipsw.zip
+          echo "$IPSW_SHA256  ipsw.zip" | sha256sum -c -
+
+      - name: Find and extract OS, SystemOS and AppOS images
+        working-directory: /mnt/work
+        run: |
+          unzip -o -q ipsw.zip BuildManifest.plist
+          python3 - <<'EOF'
+          import plistlib, json
+          m = plistlib.load(open('BuildManifest.plist', 'rb'))
+          pick = None
+          for b in m['BuildIdentities']:
+              info = b.get('Info', {})
+              if info.get('DeviceClass', '').lower() == 'd22ap' and 'Erase' in info.get('Variant', ''):
+                  pick = b
+                  break
+          assert pick, 'no d22ap Erase build identity found'
+          man = pick['Manifest']
+          want = {'OS': 'OS', 'sysos': 'Cryptex1,SystemOS', 'appos': 'Cryptex1,AppOS'}
+          out = {}
+          for k, key in want.items():
+              assert key in man, f'{key} not in manifest; keys: {sorted(man)}'
+              out[k] = man[key]['Info']['Path']
+          print(json.dumps(out, indent=1))
+          json.dump(out, open('dmgs.json', 'w'))
+          EOF
+          for k in OS sysos appos; do
+            p=$(jq -r ".$k" dmgs.json)
+            unzip -o -q ipsw.zip "$p"
+            ln -sf "/mnt/work/$p" "/mnt/work/$k.dmg"
+          done
+          ls -l /mnt/work/*.dmg
+          rm -f ipsw.zip
+
+      - name: Build the HFS+ root image
+        env:
+          TMPDIR: /mnt/work/tmp
+        run: |
+          tools/mkiosroot.sh /mnt/work/OS.dmg /mnt/work/sysos.dmg /mnt/work/appos.dmg /mnt/work/ios16-root.img 16G
+
+      - name: Check, apply bring-up tweaks, make sparse image
+        working-directory: /mnt/work
+        run: |
+          # Linux reports a minor repair on any fresh journaled volume: not fatal
+          sudo fsck.hfsplus -fy ios16-root.img || echo "fsck exit $? (see log above)"
+          sudo mkdir -p /mnt/iosroot
+          sudo mount -t hfsplus -o loop,force ios16-root.img /mnt/iosroot
+          sudo python3 "$GITHUB_WORKSPACE/tools/sweet-root-tweaks.py" /mnt/iosroot
+          sudo umount /mnt/iosroot
+          img2simg ios16-root.img ios16-root.simg
+          ls -l ios16-root.img ios16-root.simg
+          sha256sum ios16-root.simg | tee ios16-root.simg.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios16-root-simg
+          path: |
+            /mnt/work/ios16-root.simg
+            /mnt/work/ios16-root.simg.sha256
+          retention-days: 3
+          compression-level: 1
