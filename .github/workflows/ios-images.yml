@@ -179,7 +179,22 @@ jobs:
         env:
           TMPDIR: /mnt/work/tmp
         run: |
-          tools/mkiosroot.sh /mnt/work/OS.dmg /mnt/work/sysos.dmg /mnt/work/appos.dmg /mnt/work/ios16-root.img 16G
+          set +e
+          tools/mkiosroot.sh /mnt/work/OS.dmg /mnt/work/sysos.dmg /mnt/work/appos.dmg /mnt/work/ios16-root.img 16G 2>&1 | tee /mnt/work/mkiosroot.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            # The script ends with a read-only fsck. Linux fsck.hfsplus flags every fresh journaled
+            # volume with "Volume header needs minor repair" (exit 8); the project's own notes call
+            # this a known quirk. It is accepted only in exactly that case.
+            if [ "$rc" -eq 8 ] && tail -n 15 /mnt/work/mkiosroot.log | grep -q "Volume header needs minor repair"; then
+              echo "::warning::mkiosroot ended with the known fsck quirk (exit 8); continuing"
+            else
+              echo "mkiosroot failed with exit $rc"
+              exit "$rc"
+            fi
+          fi
+          ls -l /mnt/work/ios16-root.img
 
       - name: Check, apply bring-up tweaks, make sparse image
         working-directory: /mnt/work
