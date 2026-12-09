@@ -1,0 +1,97 @@
+--- a/bsd/dev/sweet_touch.c
++++ b/bsd/dev/sweet_touch.c
+@@ -219,6 +219,8 @@
+ 	}
+ 	if (!touch_wait_clear(st.se, SE_STATUS, 1u)) {
+ 		st.dead = true; /* no other SE7 owner is supported */
++		printf("SWEET TOUCH: engine busy before addr %#x; status=%#x irq=%#x; will try to recover\n",
++		    addr, touch_rd(st.se, SE_STATUS), touch_rd(st.se, SE_IRQ));
+ 		return EBUSY;
+ 	}
+ 	touch_wr(st.se, SE_IRQ_CLR, 0xffffffffu);
+@@ -545,6 +547,46 @@
+ 	return true;
+ }
+ 
++/*
++ * Bring a wedged serial engine back to idle without touching clocks, pin
++ * muxing or the TLMM function selects. Only the abort and drain paths that the
++ * normal transfer code already uses.
++ */
++static bool
++touch_recover(unsigned attempt)
++{
++	uint32_t status = touch_rd(st.se, SE_STATUS);
++	if (attempt <= 5u || (attempt % 20u) == 0) {
++		printf("SWEET TOUCH: recover #%u status=%#x irq=%#x tx=%#x rx=%#x\n", attempt,
++		    status, touch_rd(st.se, SE_IRQ), touch_rd(st.se, SE_TX_COUNT),
++		    touch_rd(st.se, SE_RX_COUNT));
++	}
++	st.dead = false;
++	if (status & 1u) {
++		touch_abort(); /* may mark the engine dead again */
++	}
++	if (!st.dead) {
++		for (unsigned i = 0; i < 64 && (touch_rd(st.se, SE_RX_COUNT) & 0x1ffffffu); ++i) {
++			(void)touch_rd(st.se, SE_RX);
++		}
++		touch_wr(st.se, SE_IRQ_CLR, 0xffffffffu);
++		if (touch_rd(st.se, SE_STATUS) & 1u) {
++			st.dead = true;
++		}
++	}
++	return !st.dead;
++}
++
++/* Same reset pulse as the probe: low 2 ms, then high and wait for the IC to boot. */
++static void
++touch_ic_reset(void)
++{
++	touch_gpio(8, 0, 3, 3, true, false);
++	touch_wait(2);
++	touch_gpio(8, 0, 3, 3, true, true);
++	touch_wait(300);
++}
++
+ static void
+ touch_thread(void *arg, wait_result_t result)
+ {
+@@ -650,8 +692,24 @@
+ 	st.kind = pick_goodix ? TOUCH_GOODIX : TOUCH_FTS;
+ 	printf("SWEET TOUCH: selected %s, 1080x2400, poll=10ms irq-hint=%d\n",
+ 	    pick_goodix ? "GT9896 Yellowstone" : "Focaltech", st.irq_hint);
+-	unsigned errors = 0, ticks = 0;
+-	while (!st.dead) {
++	unsigned errors = 0, ticks = 0, recoveries = 0;
++	for (;;) {
++		if (st.dead) {
++			/* Was permanent. Retry about once per 500 ms for roughly 8 minutes. */
++			if (++recoveries > 1000u) {
++				printf("SWEET TOUCH: giving up after %u recovery attempts\n", recoveries - 1u);
++				break;
++			}
++			touch_wait(500);
++			if (touch_recover(recoveries)) {
++				printf("SWEET TOUCH: serial engine recovered after %u attempt(s)\n", recoveries);
++				touch_report(0, st.x, st.y);
++				touch_ic_reset();
++				errors = 0;
++				recoveries = 0;
++			}
++			continue;
++		}
+ 		/* Optional IRQ hint still reads every 100ms, and always while down. */
+ 		if (!st.irq_hint || st.active || !(touch_rd(st.gpio, TOUCH_GPIO_IO(9)) & 1u) ||
+ 		    (++ticks % 10u) == 0) {
+@@ -663,6 +721,11 @@
+ 				if (errors == 10) {
+ 					touch_report(0, st.x, st.y); /* release after persistent bad reads */
+ 				}
++				if ((errors % 500u) == 50u) {
++					/* About 0.5 s of continuous failures, then every 5 s: reset the IC. */
++					printf("SWEET TOUCH: %u consecutive read errors; resetting the IC\n", errors);
++					touch_ic_reset();
++				}
+ 			} else {
+ 				errors = 0;
+ 			}
