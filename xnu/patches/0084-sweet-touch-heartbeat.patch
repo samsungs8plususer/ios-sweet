@@ -1,0 +1,57 @@
+--- a/bsd/dev/sweet_touch.c
++++ b/bsd/dev/sweet_touch.c
+@@ -367,9 +367,12 @@
+ 	return (sum & 0xffffu) == touch_be16(buf + len - 2);
+ }
+ 
++static unsigned touch_reports; /* diagnostics: calls that reported contacts */
++
+ static void
+ touch_report(uint32_t mask, const int *x, const int *y)
+ {
++	touch_reports++;
+ 	for (unsigned id = 0; id < TOUCH_MAX; ++id) {
+ 		uint32_t bit = 1u << id;
+ 		if (mask & bit) {
+@@ -692,7 +695,7 @@
+ 	st.kind = pick_goodix ? TOUCH_GOODIX : TOUCH_FTS;
+ 	printf("SWEET TOUCH: selected %s, 1080x2400, poll=10ms irq-hint=%d\n",
+ 	    pick_goodix ? "GT9896 Yellowstone" : "Focaltech", st.irq_hint);
+-	unsigned errors = 0, ticks = 0, recoveries = 0;
++	unsigned errors = 0, ticks = 0, recoveries = 0, polls = 0, total_errs = 0;
+ 	for (;;) {
+ 		if (st.dead) {
+ 			/* Was permanent. Retry about once per 500 ms for roughly 8 minutes. */
+@@ -715,6 +718,7 @@
+ 		    (++ticks % 10u) == 0) {
+ 			int err = st.kind == TOUCH_GOODIX ? touch_goodix() : touch_focaltech();
+ 			if (err) {
++				total_errs++;
+ 				if ((errors++ % 100u) == 0) {
+ 					printf("SWEET TOUCH: report err=%d irq=%#x\n", err, st.irq_status);
+ 				}
+@@ -730,6 +734,24 @@
+ 				errors = 0;
+ 			}
+ 		}
++		/*
++		 * Heartbeat about every 2-3 s: shows whether this loop is still running and
++		 * what the Goodix IC answers. A missing heartbeat means the loop is stuck;
++		 * pid=ok with hdr=00 means the IC is simply not reporting. A failed PID read
++		 * (no finger down) resets the IC. Reads here are 4 bytes or fewer.
++		 */
++		if ((++polls % 200u) == 0 && st.kind == TOUCH_GOODIX) {
++			uint8_t pid[4] = {0}, hdr = 0;
++			int pe = touch_read(0x5d, 0x4022, true, pid, sizeof(pid));
++			int he = touch_read(0x5d, GOODIX_EVENT_REG, true, &hdr, 1);
++			bool pid_ok = !pe && pid[0] == 9 && pid[1] == 8 && pid[2] == 9 && pid[3] == 6;
++			printf("SWEET TOUCH: hb polls=%u reports=%u errs=%u pid=%s(err %d) hdr=%02x(err %d)\n",
++			    polls, touch_reports, total_errs, pid_ok ? "ok" : "BAD", pe, hdr, he);
++			if (!pid_ok && !st.active && !st.dead) {
++				printf("SWEET TOUCH: health read failed; resetting the IC\n");
++				touch_ic_reset();
++			}
++		}
+ 		touch_wait(10);
+ 	}
+ 	touch_report(0, st.x, st.y);
