@@ -127,7 +127,7 @@ jobs:
           open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("```\n" + "\n".join(out) + "\n```\n")
           EOF
 
-      - name: Disassemble the crashing function (optional)
+      - name: Disassemble the crashing function (optional, reads raw bytes, low memory)
         if: ${{ inputs.disass_vaddr != '' }}
         continue-on-error: true
         working-directory: /mnt/work
@@ -135,10 +135,104 @@ jobs:
           VADDR: ${{ inputs.disass_vaddr }}
           COUNT: ${{ inputs.disass_count }}
         run: |
+          pip install capstone --break-system-packages -q || pip install capstone -q
+          cat > disass_raw.py <<"PYEOF"
+          #!/usr/bin/env python3
+          """Disassemble a function straight out of a dyld shared cache without ipsw analysis (low memory).
+          usage: disass_raw.py DSC_MAIN_FILE UNSLID_VADDR COUNT
+          Annotates bl/b targets via `ipsw dyld a2s` and adrp/add/ldr targets with C strings when readable."""
+          import glob, os, re, struct, subprocess, sys
+
+          main, vaddr, count = sys.argv[1], int(sys.argv[2], 16), int(sys.argv[3])
+          files = [main] + sorted(p for p in glob.glob(main + ".*") if re.search(r"\.\d+$", p))
+          maps = []  # (addr, size, fileoff, path)
+          for p in files:
+              with open(p, "rb") as f:
+                  h = f.read(0x100)
+                  if not h.startswith(b"dyld_v1"):
+                      continue
+                  moff, mcnt = struct.unpack_from("<II", h, 0x10)
+                  f.seek(moff)
+                  for i in range(mcnt):
+                      a, s, o, _, _ = struct.unpack("<QQQii", f.read(32))
+                      maps.append((a, s, o, p))
+          print(f"{len(files)} cache file(s), {len(maps)} mappings", file=sys.stderr)
+
+          def read(addr, n):
+              for a, s, o, p in maps:
+                  if a <= addr < a + s:
+                      n = min(n, a + s - addr)
+                      with open(p, "rb") as f:
+                          f.seek(o + addr - a)
+                          return f.read(n)
+              return b""
+
+          def cstr(addr):
+              b = read(addr, 160)
+              z = b.find(b"\0")
+              if z > 2:
+                  t = b[:z]
+                  if all(32 <= c < 127 for c in t):
+                      return t.decode()
+              return None
+
+          def deref_cstr(addr):
+              """selector refs / cfstring-like pointers: heuristic decode of a chained-slide pointer, then a C string"""
+              raw = read(addr, 8)
+              if len(raw) < 8:
+                  return None
+              ptr = struct.unpack("<Q", raw)[0] & 0x0000000FFFFFFFFF
+              return cstr(ptr)
+
+          import capstone
+          from capstone import arm64_const as C
+          md = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+          md.detail = True
+          code = read(vaddr, count * 4)
+          print(f"read {len(code)} bytes at {vaddr:#x}", file=sys.stderr)
+
+          a2s_cache = {}
+          def a2s(t):
+              if t in a2s_cache:
+                  return a2s_cache[t]
+              r = subprocess.run(["ipsw", "dyld", "a2s", main, hex(t), "--demangle"], capture_output=True, text=True)
+              txt = (r.stdout + r.stderr).strip().split("\n")
+              txt = [l for l in txt if "+" in l or ":" in l]
+              a2s_cache[t] = txt[-1].strip()[:200] if txt else "?"
+              return a2s_cache[t]
+
+          pages = {}
+          out = []
+          for ins in md.disasm(code, vaddr):
+              note = ""
+              m, ops = ins.mnemonic, ins.op_str
+              if m in ("bl", "b") and ins.operands and ins.operands[0].type == C.ARM64_OP_IMM:
+                  note = a2s(ins.operands[0].imm)
+              elif m == "adrp":
+                  pages[ins.reg_name(ins.operands[0].reg)] = ins.operands[1].imm
+              elif m == "add" and len(ins.operands) == 3 and ins.operands[2].type == C.ARM64_OP_IMM:
+                  rs, rd = ins.reg_name(ins.operands[1].reg), ins.reg_name(ins.operands[0].reg)
+                  if rs in pages:
+                      tgt = pages[rs] + ins.operands[2].imm
+                      pages[rd] = tgt
+                      s = cstr(tgt)
+                      note = f"-> {tgt:#x}" + (f"  \"{s}\"" if s else "")
+              elif m.startswith("ldr") and ins.operands and ins.operands[-1].type == C.ARM64_OP_MEM:
+                  mem = ins.operands[-1].mem
+                  base = ins.reg_name(mem.base) if mem.base else None
+                  if base in pages:
+                      tgt = pages[base] + mem.disp
+                      s = deref_cstr(tgt)
+                      note = f"-> [{tgt:#x}]" + (f"  \"{s}\"" if s else "")
+              elif m in ("brk", "udf", "hlt"):
+                  note = "<<< TRAP INSTRUCTION >>>"
+              out.append(f"{ins.address:#x}: {m:8s} {ops}" + (f"    ; {note}" if note else ""))
+          print("\n".join(out))
+          PYEOF
           DSC=$(find dsc -type f -name "dyld_shared_cache_arm64" | head -1)
           [ -n "$DSC" ] || DSC=$(find dsc -type f -name "dyld_shared_cache*" ! -name "*.[0-9]*" ! -name "*.map" | head -1)
           echo "using $DSC"
-          ipsw dyld disass "$DSC" --vaddr "$VADDR" --count "$COUNT" --demangle --no-color > disasm.txt 2> disasm.err || true
+          python3 disass_raw.py "$DSC" "$VADDR" "$COUNT" > disasm.txt 2> disasm.err || true
           wc -l disasm.txt disasm.err
           head -c 3000 disasm.err || true
 
