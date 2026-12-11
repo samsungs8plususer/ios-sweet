@@ -12,7 +12,7 @@ As of **2026-10-18** the phone boots to the **iOS home screen**. You can unlock 
 
 | Area | State |
 | --- | --- |
-| Boot | Stock Xiaomi bootloader → `fastboot boot` of our shim → XNU. Nothing is flashed to the boot partitions |
+| Boot | Stock Xiaomi bootloader → `fastboot boot` of our shim → XNU. Nothing is flashed to the boot partitions (but you can if you want it "permanently" installed -not recommended yet)|
 | CPU | 6 of the 8 cores (the six Cortex-A55s) via PSCI, 16K pages, GICv3 interrupts, timers |
 | Memory | About 3.95 GiB of the upper DDR bank |
 | Storage | Own UFS host driver; the iOS root is a journaled HFS+ volume in `userdata`, read/write |
@@ -21,24 +21,32 @@ As of **2026-10-18** the phone boots to the **iOS home screen**. You can unlock 
 | GUI | backboardd, SpringBoard, lock screen, home screen, Control Center, notification center, Settings |
 | Touch | Goodix GT9896 over I²C (GENI), rail enabled through RPMh, delivered as HID digitizer events |
 | Buttons | Power, volume up/down (PMIC through SPMI) as HID consumer keys; lock/wake works |
-| Battery | IOPMPowerSource service (static 100 %, charging icon; real fuel-gauge readout prepared) |
+| Battery | IOPMPowerSource service (charging icon; real fuel-gauge readout prepared) |
 | Device identity | iPhone X (`iPhone10,3` / `D22AP`): no Home button, gesture UI |
 | Activation | Native "Hactivation" path of mobileactivationd, chosen through device-tree security status. No Apple servers involved |
 
+##What has been patched and what is being worked on
+
+##Patched
+
+-**Aftermarket touch-screen:** for aftermarket screen users touch didnt work but I have patched it for my screen but it stops responding most of the times and I'm working to fix that soon.
+-**Static battery percentage:** it used to be reporting charging,100% but I flipped the switch for it in the kernel and it's not static anymore but it isn't fully accurate.
+-**Slow boot:** it used to take 4 minutes to boot but in this fork it takes 1 minute and 36 seconds from the redmi logo to the ios lock screen. 
+##Not patched (yet)
+-**Wallpaper:** it is usually just blank and the process behind it crashes,in progress of fixing.
+
 ## What does not work (yet)
 
-- **Navigation:** you cannot leave an app (the home gesture and AssistiveTouch Home do nothing yet).
 - **No Wi-Fi, Bluetooth, cellular, audio, camera, sensors, GPS or SEP / Face ID.** Daemons for them start and fail or keep relaunching.
 - **No GPU.** Everything is drawn by the CPU at roughly 20–30 fps. The two Cortex-A76 cores are not used yet.
 - **Few apps.** The image has only what is on the system volume. There is no App Store, no Apple ID, and some Settings pages are empty.
-- **Slow boot:** about 4 minutes on the Apple logo.
 - **Security is off:** permissive code signing (AMFI) and sandbox policies, a stub AppleKeyStore, no data protection. Do not put anything personal on it.
 
 ## How it boots
 
 ```
 ABL (stock Xiaomi bootloader, unlocked)
-  -> fastboot boot shim-boot.img              (temporary; nothing is flashed to boot)
+  -> fastboot boot shim-boot.img              (temporary; nothing is flashed to boot but you can flash it if wanted -not reccomended yet)
      -> shim: own MMU setup, reads the live FDT, loads the payload from the ramdisk
         -> XNU Mach-O + generated Apple Device Tree (ADT) + boot-args
            -> XNU -> UFS driver -> HFS+ root in the userdata partition
@@ -49,6 +57,55 @@ There is no serial port (the debug UART is wired as SPI on this board). The kern
 
 ## How to do it yourself
 
+## New Instructions 
+
+You need a Redmi Note 10 Pro (`sweet`, global or Indian variant, SM7150) with an **unlocked bootloader**, a Windows Or Linux pc with adb and minimum 20gb free of space,and a GitHub account for the workflows. Other variants or firmware may need changes. **Everything on `userdata` is lost.** Bootloaders, recovery, modem and persist partitions are never touched.
+THERE MAY BE DATA LOSS,AND SOFT BRICKED PHONES PLEASE PROCEED UNDER CAUTION.
+
+
+### 0. Back up the phone
+
+Boot OrangeFox (or any recovery with adb root) temporarily and pull at least `persist`, `modemst1`, `modemst2`, `fsg`, `fsc` and `boot`, `dtbo`, `vbmeta`. They contain per-device calibration data. Keep them off git; `.gitignore` already excludes `backup/`, `dtb/` and `recovery/`.
+### 1. Fork this repository.
+
+Go to "https://github.com/samsungs8plususer/ios-sweet" then hit fork and create.
+
+### 2. Run the xnu workflow.
+
+Now on your forked repo go to "Actions"
+and then hit xnu and then hit "Run workflow" and hit the second "Run workflow" button.
+
+### 3.  Copy the id.
+
+Now once the xnu workflow finished successfully,hit the successful run and then check the link for "https://github.com/example/ios-sweet/actions/45917721
+Copy the numbers at the end, that is the id and it's very important for the next step.
+(the numbers in the link are just an example.)
+
+### 4. Run ios-images workflow.
+After copying the id, exit out of the xnu run and then go to the workflow "ios-images" open it and hit "Run workflow" and then you should see this pop up "Run ID of the successful xnu workflow run (the number at the end of its URL)*
+kernel_run_id
+(typebox)
+(checkbox)Also build the iOS root image (slow and big). Leave off for the first run.
+build_root" under kernel_run_id hit the typebox and paste in the id from step 3 and checkmark the ios root image build if only you want to boot in one go without testing the shim. (it will be 5gb compressed and uncompressed it will be 12gb and it takes 20 minutes or so to build with it on).
+
+### 5.Downloading the flashable files.
+Now once the ios-images build has finished successfully, tap on it and scroll down to artifacts and then download the 2 files.
+
+### 6. Flashing IOS.
+After the downloads been finished finally go to adb and type these commands.
+1.adb reboot bootloader
+2.fastboot -S 512M flash userdata ios16-root.simg   # ~7 minutes; do not unplug
+# Xiaomi's fastboot often hangs after a large flash: re-enter fastboot with Power + Volume down
+3.fastboot boot path/to/shim-boot.img # make sure to replace path/to/ with the real path to the downloaded shim or drag and drop it into the terminal window of adb. (if you want a "permanent" boot to ios everytime the phone turns on then use
+fastboot flash boot path/to/shim-boot.img - not yet recommended.)
+4.fastboot reboot.
+
+The first boot takes about 1-2 minutes on the Apple logo, then the lock screen appears. Swipe up to unlock. To get back to fastboot, hold Power + Volume down.
+
+Now you should be booting into IOS, enjoy!
+
+
+ ## Old Instructions
 You need a Redmi Note 10 Pro (`sweet`, global or Indian variant, SM7150) with an **unlocked bootloader**, a Linux PC, and a GitHub account for the kernel build. This is the exact path used for the screenshots above; other variants or firmware may need changes. **Everything on `userdata` is lost.** Bootloaders, recovery, modem and persist partitions are never touched.
 
 ### 0. Back up the phone
@@ -126,7 +183,7 @@ fastboot -S 512M flash userdata ios16-root.simg   # ~7 minutes; do not unplug
 fastboot boot shim/out/shim-boot.img
 ```
 
-The first boot takes about 4–5 minutes on the Apple logo, then the lock screen appears. Swipe up to unlock. To get back to fastboot, hold Power + Volume down.
+The first boot takes about 4-5 minutes on the Apple logo, then the lock screen appears. Swipe up to unlock. To get back to fastboot, hold Power + Volume down.
 
 ### 5. Read the kernel log
 
