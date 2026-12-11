@@ -19,6 +19,8 @@ screen (image versions v8-v14 in NOTES.md):
   audio           VirtualAudio HAL plug-in disabled (mediaserverd crash)
   MediaToolbox    StartRecorderServer=false (camera filter prewarm calls a
                   NULL OpenGL function without a GPU -> mediaserverd crash loop)
+  PosterBoard     NOP BSInvalidCondition traps in _stateLock_setupSwitcherConfigurationForFirstTime
+                  and pre-create /var/mobile/Library/PosterBoard
   SpringBoard     BKNoWatchdogs (one slow CPU path, no scene-create watchdog
                   kills), no cloud-configuration UI
   Setup           skipped: SetupDone, SetupFinishedAllSteps, SetupVersion 11,
@@ -122,6 +124,45 @@ def audio(root):
         print('StartRecorderServer off', os.path.relpath(conf, root))
 
 
+def posterboard(root):
+    """Fix PosterBoard brk #0 trap in _stateLock_setupSwitcherConfigurationForFirstTime."""
+    pb_dir = os.path.join(root, 'private/var/mobile/Library/PosterBoard')
+    os.makedirs(pb_dir, exist_ok=True)
+    os.chown(pb_dir, MOBILE, MOBILE)
+    os.chmod(pb_dir, 0o755)
+
+    # Exact assertion checks at 0x1c1777ab0..0x1c1777ac0 in PosterBoard.framework:
+    #   ldr  x8, [x0, #0x98]
+    #   cbnz x8, #0x1c1778178   (28 36 00 b5 -> nop: 1f 20 03 d5)
+    #   ldrb w8, [x19, #0xe9]
+    #   cbnz w8, #0x1c1778270   (a8 3d 00 35 -> nop: 1f 20 03 d5)
+    old_seq = bytes.fromhex('084c40f9' '283600b5' '68a64339' 'a83d0035')
+    new_seq = bytes.fromhex('084c40f9' '1f2003d5' '68a64339' '1f2003d5')
+
+    caches = (
+        glob.glob(os.path.join(root, 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64*')) +
+        glob.glob(os.path.join(root, 'System/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64*'))
+    )
+    patched_files = 0
+    already_patched = 0
+    for path in sorted(set(caches)):
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        with open(path, 'r+b') as f:
+            data = f.read()
+            idx = data.find(old_seq)
+            if idx != -1:
+                assert data.find(old_seq, idx + 1) == -1, f'multiple matches in {path}'
+                f.seek(idx)
+                f.write(new_seq)
+                patched_files += 1
+                print(f'posterboard: patched dyld cache {os.path.relpath(path, root)} at 0x{idx:x}')
+            elif new_seq in data:
+                already_patched += 1
+    if patched_files == 0 and already_patched == 0:
+        print('warning: PosterBoard assertion signature not found in dyld_shared_cache')
+
+
 def main():
     if len(sys.argv) != 2 or not os.path.isdir(os.path.join(sys.argv[1], 'System/Library/xpc')):
         sys.exit(__doc__)
@@ -130,6 +171,7 @@ def main():
     containers(root)
     activation(root)
     audio(root)
+    posterboard(root)
     merge_pref(root, 'com.apple.migration', {
         'LastSystemVersion': BUILD,
         'DMUserDataDisposition': {'SyntheticDidUpgrade': False, 'buildVersion': BUILD}})
