@@ -28,7 +28,7 @@ env:
   IPSW_SHA256: "ece1194f7e233e9109c5790a8d23a4564a10a254e15ec5b09978a343265568fb"
   # sha256 of the DTB extracted from the Axion 2.9 boot.img that was uploaded in chat
   DTB_SHA256: "45c58315fd4f5e69a5473f2e9dd5a347501ad9b055a8cdb2d392fc2a473cc98a"
-  BOOT_CMDLINE: "debug=0xc serial=3 cpus=6 keepsyms=1 -enable_kprintf_spam -noprogress rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=30"
+  BOOT_CMDLINE: "debug=0xc serial=3 cpus=6 keepsyms=1 -enable_kprintf_spam -noprogress rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=30 sweetusb=2 sweetbattery=1"
 
 jobs:
   bootimg:
