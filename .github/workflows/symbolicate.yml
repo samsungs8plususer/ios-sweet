@@ -1,0 +1,118 @@
+name: symbolicate
+
+# Turns crash addresses from the ios-sweet log into function names.
+# It pulls the dyld shared cache for the iPhone X (iPhone10,3) iOS 16.7.16 IPSW, subtracts the
+# slide from each runtime address and asks `ipsw dyld a2s` what lives there.
+# UNTESTED until it has run once on a GitHub runner. It never touches a phone.
+
+on:
+  workflow_dispatch:
+    inputs:
+      slide:
+        description: "dyld shared-cache slide from the CRASH lines (hex). 0x45120000 in the latest log."
+        default: "0x45120000"
+        required: true
+      groups:
+        description: "label=addr addr ...;label=addr ...  (runtime addresses from the CRASH lines)"
+        required: true
+        default: "PosterBoard=0x206898268 0x20689e304 0x206884c5c 0x206884644 0x206906204 0x1e87d9318 0x1e0ad372c 0x1e0acd3ec 0x1e0adb7a0 0x1e0ad2634 0x1e0ad2f1c;assetsd=0x207737198 0x216cc65f8 0x1d2d7c4b8 0x216bfef54 0x216befa4c 0x1c51f2afc 0x216bfe424 0x216bfe3d4 0x1d2cb8794 0x1d2c8fd48 0x1d2c8f480 0x1d2c9cc68"
+
+permissions:
+  contents: read
+
+env:
+  IPSW_BUILD: "20H392"
+  IPSW_SHA256: "ece1194f7e233e9109c5790a8d23a4564a10a254e15ec5b09978a343265568fb"
+
+jobs:
+  symbolicate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Work on the big disk
+        run: |
+          sudo mkdir -p /mnt/work
+          sudo chown -R "$USER" /mnt/work
+          df -h / /mnt
+
+      - name: Install the ipsw tool
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq jq curl
+          mkdir -p /tmp/ipsw-dl
+          # anchored on "ipsw_" so the separate "ipswd_" daemon archive is never picked
+          gh release download -R blacktop/ipsw -p 'ipsw_*_linux_x86_64.tar.gz' -D /tmp/ipsw-dl
+          sudo tar xzf /tmp/ipsw-dl/ipsw_*_linux_x86_64.tar.gz -C /usr/local/bin ipsw
+          ipsw version
+
+      - name: Find the IPSW URL
+        run: |
+          json=$(curl -fsSL "https://api.ipsw.me/v4/device/iPhone10,3?type=ipsw")
+          IPSW_URL=$(echo "$json" | jq -r --arg b "$IPSW_BUILD" '.firmwares[] | select(.buildid==$b) | .url' | head -1)
+          [ -n "$IPSW_URL" ] || { echo "no IPSW url for build $IPSW_BUILD"; exit 1; }
+          echo "IPSW_URL=$IPSW_URL" | tee -a "$GITHUB_ENV"
+
+      - name: Extract the dyld shared cache (remote, ranged)
+        continue-on-error: true
+        working-directory: /mnt/work
+        run: |
+          mkdir -p dsc
+          ipsw extract --dyld --dyld-arch arm64 --remote --output dsc "$IPSW_URL"
+          find dsc -type f | head -20
+
+      - name: Fallback - download the whole IPSW and extract locally
+        working-directory: /mnt/work
+        run: |
+          if find dsc -type f -name 'dyld_shared_cache*' 2>/dev/null | grep -q .; then
+            echo "shared cache already extracted; skipping the fallback"
+            exit 0
+          fi
+          curl -fL --retry 5 -o ipsw.zip "$IPSW_URL"
+          echo "$IPSW_SHA256  ipsw.zip" | sha256sum -c -
+          ipsw extract --dyld --dyld-arch arm64 --output dsc ipsw.zip
+          find dsc -type f | head -20
+
+      - name: Look the addresses up
+        working-directory: /mnt/work
+        env:
+          SLIDE: ${{ inputs.slide }}
+          GROUPS_IN: ${{ inputs.groups }}
+        run: |
+          python3 - <<'EOF'
+          import os, subprocess, glob, re, sys
+          dscs = sorted(p for p in glob.glob('dsc/**/dyld_shared_cache*', recursive=True)
+                        if not re.search(r'\.(\d+|map|atlas|dyldlinkedit|symbols|json)$', p))
+          print('shared cache candidates:', dscs)
+          if not dscs:
+              sys.exit('no dyld shared cache was extracted')
+          dsc = dscs[0]
+          slide = int(os.environ['SLIDE'], 16)
+          out = []
+          for group in os.environ['GROUPS_IN'].split(';'):
+              group = group.strip()
+              if not group:
+                  continue
+              label, _, addrs = group.partition('=')
+              out.append(f'## {label.strip()}')
+              for a in addrs.split():
+                  unslid = int(a, 16) - slide
+                  r = subprocess.run(['ipsw', 'dyld', 'a2s', dsc, hex(unslid), '--image', '--demangle'],
+                                     capture_output=True, text=True)
+                  text = (r.stdout + r.stderr).strip().replace('\n', ' | ')
+                  line = f'{a} (unslid {hex(unslid)}): {text[:400]}'
+                  print(line)
+                  out.append(line)
+              out.append('')
+          open('symbols.txt', 'w').write('\n'.join(out))
+          open(os.environ['GITHUB_STEP_SUMMARY'], 'a').write('```\n' + '\n'.join(out) + '\n```\n')
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: symbols
+          path: /mnt/work/symbols.txt
+          retention-days: 7
+          if-no-files-found: warn
