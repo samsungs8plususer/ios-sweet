@@ -47,6 +47,16 @@ jobs:
           sudo tar xzf /tmp/ipsw-dl/ipsw_*_linux_x86_64.tar.gz -C /usr/local/bin ipsw
           ipsw version
 
+      - name: Build apfs-fuse (the ipsw tool needs it to read the SystemOS image)
+        run: |
+          sudo apt-get install -y -qq fuse3 libfuse3-dev libbz2-dev zlib1g-dev libattr1-dev cmake clang git
+          git clone -q --recursive https://github.com/sgan81/apfs-fuse.git /mnt/work/apfs-fuse
+          cd /mnt/work/apfs-fuse && mkdir build && cd build
+          cmake .. -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_CXX_FLAGS="-include cstdint"
+          make -j"$(nproc)"
+          sudo install -m 0755 apfs-fuse /usr/local/bin/apfs-fuse
+          which apfs-fuse
+
       - name: Find the IPSW URL
         run: |
           json=$(curl -fsSL "https://api.ipsw.me/v4/device/iPhone10,3?type=ipsw")
