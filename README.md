@@ -33,7 +33,8 @@ As of **2026-10-18** the phone boots to the **iOS home screen**. You can unlock 
 
 -**Aftermarket touch-screen:** for aftermarket screen users touch didnt work but I have patched it for my screen but it stops responding most of the times and I'm working to fix that soon.
 -**Static battery percentage:** it used to be reporting charging,100% but I flipped the switch for it in the kernel and it's not static anymore but it isn't fully accurate.
--**Slow boot:** it used to take 4 minutes to boot but in this fork it takes 1 minute and 36 seconds from the redmi logo to the ios lock screen. 
+-**Slow boot:** it used to take 4 minutes to boot but in this fork it takes 1 minute and 36 seconds from the redmi logo to the ios lock screen on boots after very first boot (takes 30 mins on very first boot.)
+
 ##Not patched (yet)
 -**Wallpaper:** it is usually just blank and the process behind it crashes,in progress of fixing.
 
