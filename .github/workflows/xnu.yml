@@ -221,14 +221,16 @@ jobs:
       - name: Inspect closed KDK support libs
         if: always()
         run: |
-          mkdir -p out/kdk-libs
-          for lib in /Library/Developer/KDKs/*/System/Library/KernelSupport/lib*.a; do
+          mkdir -p kdk-libs
+          shopt -s nullglob
+          libs=(/Library/Developer/KDKs/*/System/Library/KernelSupport/lib*.a)
+          for lib in "${libs[@]}"; do
             b=$(basename "$lib" .a)
-            ar t "$lib" > "out/kdk-libs/$b.members.txt" 2>&1 || true
-            nm -m "$lib" > "out/kdk-libs/$b.nm.txt" 2>&1 || true
-            lipo -info "$lib" >> out/kdk-libs/arch.txt 2>&1 || true
+            ar t "$lib" > "kdk-libs/$b.members.txt" 2>&1 || true
+            nm -m "$lib" > "kdk-libs/$b.nm.txt" 2>&1 || true
+            lipo -info "$lib" >> kdk-libs/arch.txt 2>&1 || true
           done
-          ls -la out/kdk-libs
+          ls -la kdk-libs
 
       - name: Collect
         if: always()
