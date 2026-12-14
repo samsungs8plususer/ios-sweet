@@ -64,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Extract SWEET feature port
+       - name: Extract SWEET feature port
         run: tar -xzf ios-sweet-feature-port.tar.gz
 
 
@@ -256,8 +256,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Extract SWEET feature port
-         run: tar -xzf ios-sweet-feature-port.tar.gz
+       - name: Extract SWEET feature port
+        run: tar -xzf ios-sweet-feature-port.tar.gz
 
       - uses: actions/setup-python@v5
         with:
@@ -290,7 +290,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Extract SWEET feature port
-         run: tar -xzf ios-sweet-feature-port.tar.gz
+        run: tar -xzf ios-sweet-feature-port.tar.gz
 
       - name: Build signed ARM64 iOS backboardd launcher
         run: bash tools/build-sweet-backboard-wrapper.sh "$RUNNER_TEMP/sweet-wrapper"
