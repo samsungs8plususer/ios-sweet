@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Extract SWEET feature port
-        run: tar -xzf ios-sweet-feature-port.tar.gz --overwrite
+         run: tar -xzf ios-sweet-feature-port.tar.gz
 
 
       - name: Install tools
@@ -121,7 +121,7 @@ exec python3 %s/mkbootimg-src/mkbootimg.py "$@"
       - uses: actions/checkout@v4
 
       - name: Extract SWEET feature port
-        run: tar -xzf ios-sweet-feature-port.tar.gz --overwrite
+         run: tar -xzf ios-sweet-feature-port.tar.gz
 
 
       - name: Use the big disk at /mnt
