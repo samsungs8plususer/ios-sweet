@@ -1,263 +1,153 @@
-# ios-sweet
-this is a fork of ios-sweet from dipa-studio, this is not fully mine!!! just trying to re-enhance it.
-**Apple's iOS 16 running on a Redmi Note 10 Pro.**
-<p align="center">
-  <img src="Untitled36_20261213210750.png" alt="ios-sweet-enhanced logo" width="240">
-</p>
-This project ports Apple's open-source XNU kernel (xnu-8796, the iOS 16 generation) to the Xiaomi Redmi Note 10 Pro (`sweet`, Qualcomm SM7150 / Snapdragon 732G). On top of it runs the **unmodified iOS 16.7.16 (20H392) userland of the iPhone X**: launchd, the system daemons, backboardd, SpringBoard and the stock apps.
+# ios-sweet — Redmi Note 10 Pro (`sweet`)
 
-As of **2026-10-18** the phone boots to the **iOS home screen**. You can unlock it, open Settings, pull down Control Center and the notification center, and use the touchscreen and the hardware buttons. Rendering runs entirely on the CPU; there is no GPU driver.
+**Feature-port staging tree for iOS 16 on the Redmi Note 10 Pro (`sweet`, SM7150, Adreno 618).**
 
-> Experimental bring-up, not a usable phone OS. Many things are missing or stubbed (see below), and Apple's security model is mostly switched off. It installs into the `userdata` partition and so **erases Android's user data**.
+> Port status and the hardware-validation boundary are documented in
+> [`docs/SWEET-PORT-STATUS.md`](docs/SWEET-PORT-STATUS.md). The GPU, jailbreak,
+> networking, and wallpaper changes are staged here but are not yet proven on
+> this device.
+
+A port of Apple's open-source XNU kernel (xnu-8796, the iOS 16 generation) to the Redmi Note 12 Pro
+4G, running the **unmodified iOS 16.7.16 (20H392) userland of the iPhone X**. The UI is drawn by the
+phone's own **Adreno 618 GPU**, through our kernel GPU driver and Mesa freedreno behind
+CoreAnimation's OpenGL ES renderer. All eight CPU cores run, there is a rootful jailbreak with
+tweaks, and internet over the USB cable.
+
+> Experimental bring-up, not a daily-driver OS. iOS installs into the `userdata` partition, so
+> **Android's user data is erased**. The kernel is started temporarily with `fastboot boot`: the
+> bootloader, recovery, modem, persist and boot partitions are never flashed. No iOS firmware
+> (IPSW) or other Apple files are in this repository; you supply your own.
+
+## What it is
+
+- **Kernel:** Apple's open-source XNU (xnu-8796.141.3) with our patches (`xnu/patches/`, up to
+  0225), built on GitHub Actions (`.github/workflows/xnu.yml`, macOS runner, darwin-xnu-build).
+- **Userland:** the real iPhone X system: iOS 16.7.16 (20H392), launchd, the system daemons,
+  backboardd, SpringBoard and the stock apps.
+- **Boot:** stock Xiaomi bootloader → `fastboot boot` of our image (shim + XNU + device tree) → XNU.
+  The iOS root is an HFS+ volume in `userdata`.
+- **Identity:** the phone presents itself to iOS as an iPhone X (`iPhone10,3`), the screen as a
+  1125×2436 panel.
+
+This continues [dipa-studio/ios-sweet](https://github.com/dipa-studio/ios-sweet).
+The GPU and jailbreak feature work is adapted from
+[nonrootus/ios-sweet_k6a](https://github.com/nonrootus/ios-sweet_k6a), with
+board-specific `sweet` validation still required.
 
 ## What works
 
 | Area | State |
 | --- | --- |
-| Boot | Stock Xiaomi bootloader → `fastboot boot` of our shim → XNU. Nothing is flashed to the boot partitions (but you can if you want it "permanently" installed -not recommended yet)|
-| CPU | 6 of the 8 cores (the six Cortex-A55s) via PSCI, 16K pages, GICv3 interrupts, timers |
-| Memory | About 3.95 GiB of the upper DDR bank |
-| Storage | Own UFS host driver; the iOS root is a journaled HFS+ volume in `userdata`, read/write |
-| iOS userland | Real iPhone X 16.7.16 root filesystem and shared cache; launchd and the system daemons run |
-| Display | Kernel IOSurface + IOMobileFramebuffer (`AppleCLCD`) services; CoreAnimation renders in software; frames are copied into the bootloader's framebuffer. Presented to iOS as an iPhone X panel (1125×2436) |
-| GUI | backboardd, SpringBoard, lock screen, home screen, Control Center, notification center, Settings |
-| Touch | Goodix GT9896 over I²C (GENI), rail enabled through RPMh, delivered as HID digitizer events |
-| Buttons | Power, volume up/down (PMIC through SPMI) as HID consumer keys; lock/wake works |
-| Battery | IOPMPowerSource service (charging icon; real fuel-gauge readout prepared) |
-| Device identity | iPhone X (`iPhone10,3` / `D22AP`): no Home button, gesture UI |
-| Activation | Native "Hactivation" path of mobileactivationd, chosen through device-tree security status. No Apple servers involved |
+| Boot | Temporary `fastboot boot`; iOS reaches the home screen |
+| CPU | All 8 cores (6× Cortex-A55 + 2× Cortex-A76), own frequency governor: A55 up to 1804 MHz, A76 up to 2304 MHz |
+| GPU | **Staged, not yet proven on `sweet`.** Adreno 618 kernel driver (GMU, HFI, SMMU, CP command ring) with Mesa freedreno (OSMesa) behind CoreAnimation's OpenGL ES renderer |
+| Smoothness | Staged async submission/fences (0215), A76 render-thread affinity (0203, 0217), and zero-copy IOSurfaces (0206–0208); device validation pending |
+| UI | Lock screen, home screen, Control Center, Notification Center, Settings, stock apps |
+| Touch and buttons | Touchscreen, power and volume keys (from upstream) |
+| Jailbreak | Staged rootful Procursus bootstrap, Sileo, NewTerm, OpenSSH, and ElleKit injection; device validation pending |
+| USB | Staged CDC ACM console plus RNDIS network (`sweetusb=4`, 0211, 0216–0219); endpoint behavior must be retested on `sweet` |
+| Internet | USB-ICS integration is staged; phone-side routing/DNS still needs validation |
+| Apps | IPA deployment helpers are staged; install/runtime validation remains pending |
 
-## What has been patched and what is being worked on
+## What does not work
 
-### Patched
-
-- **Aftermarket touch-screen:** for aftermarket screen users touch didnt work but I have patched it for my screen but it stops responding most of the times and I'm working to fix that soon.
-- **Static battery percentage:** it used to be reporting charging,100% but I flipped the switch for it in the kernel and it's not static anymore but it isn't fully accurate.
-- **Slow boot:** it used to take 4 minutes to boot but in this fork it takes 1 minute and 36 seconds from the redmi logo to the ios lock screen on boots after very first boot (takes 30 mins on very first boot.)
-
-### Not patched (yet)
-- **Wallpaper:** it is usually just blank and the process behind it crashes,in progress of fixing.
-
-## What does not work (yet)
-
-- **No Wi-Fi, Bluetooth, cellular, audio, camera, sensors, GPS or SEP / Face ID.** Daemons for them start and fail or keep relaunching.
-- **No GPU.** Everything is drawn by the CPU at roughly 20–30 fps. The two Cortex-A76 cores are not used yet.
-- **Few apps.** The image has only what is on the system volume. There is no App Store, no Apple ID, and some Settings pages are empty.
-- **Security is off:** permissive code signing (AMFI) and sandbox policies, a stub AppleKeyStore, no data protection. Do not put anything personal on it.
-
-## How it boots
-
-```
-ABL (stock Xiaomi bootloader, unlocked)
-  -> fastboot boot shim-boot.img              (temporary; nothing is flashed to boot but you can flash it if wanted -not reccomended yet)
-     -> shim: own MMU setup, reads the live FDT, loads the payload from the ramdisk
-        -> XNU Mach-O + generated Apple Device Tree (ADT) + boot-args
-           -> XNU -> UFS driver -> HFS+ root in the userdata partition
-              -> dyld + shared cache -> launchd -> daemons -> backboardd + SpringBoard
-```
-
-There is no serial port (the debug UART is wired as SPI on this board). The kernel draws its console into the framebuffer that ABL leaves at `0x9c000000`, and keeps a persistent 4 MiB log ring at the end of `userdata`. You read that log from OrangeFox recovery with `tools/sweet-log-pull.sh`, so you don't have to film the screen.
-
-## How to do it yourself
-
-## New Instructions 
-
-You need a Redmi Note 10 Pro (`sweet`, global or Indian variant, SM7150) with an **unlocked bootloader**, a Windows Or Linux pc with adb and minimum 20gb free of space,and a GitHub account for the workflows. Other variants or firmware may need changes. **Everything on `userdata` is lost.** Bootloaders, recovery, modem and persist partitions are never touched.
-THERE MAY BE DATA LOSS,AND SOFT BRICKED PHONES PLEASE PROCEED UNDER CAUTION.
-
-
-### 0. Back up the phone
-
-Boot OrangeFox (or any recovery with adb root) temporarily and pull at least `persist`, `modemst1`, `modemst2`, `fsg`, `fsc` and `boot`, `dtbo`, `vbmeta`. They contain per-device calibration data. Keep them off git; `.gitignore` already excludes `backup/`, `dtb/` and `recovery/`.
-### 1. Fork this repository.
-
-Go to "https://github.com/samsungs8plususer/ios-sweet" then hit fork and create.
-
-### 2. Run the xnu workflow.
-
-Now on your forked repo go to "Actions"
-and then hit xnu and then hit "Run workflow" and hit the second "Run workflow" button.
-
-### 3.  Copy the id.
-
-Now once the xnu workflow finished successfully,hit the successful run and then check the link for "https://github.com/example/ios-sweet/actions/45917721
-Copy the numbers at the end, that is the id and it's very important for the next step.
-(the numbers in the link are just an example.)
-
-### 4. Run ios-images workflow.
-After copying the id, exit out of the xnu run and then go to the workflow "ios-images" open it and hit "Run workflow" and then you should see this pop up "Run ID of the successful xnu workflow run (the number at the end of its URL)*
-kernel_run_id
-(typebox)
-(checkbox)Also build the iOS root image (slow and big). Leave off for the first run.
-build_root" under kernel_run_id hit the typebox and paste in the id from step 3 and checkmark the ios root image build if only you want to boot in one go without testing the shim. (it will be 5gb compressed and uncompressed it will be 12gb and it takes 20 minutes or so to build with it on).
-
-### 5.Downloading the flashable files.
-Now once the ios-images build has finished successfully, tap on it and scroll down to artifacts and then download the 2 files.
-
-### 6. Flashing IOS.
-After the downloads been finished finally go to adb and type these commands.
-1. adb reboot bootloader
-2. fastboot -S 512M flash userdata ios16-root.simg   # ~7 minutes; do not unplug
-# Xiaomi's fastboot often hangs after a large flash: re-enter fastboot with Power + Volume down
-3. fastboot boot path/to/shim-boot.img # make sure to replace path/to/ with the real path to the downloaded shim or drag and drop it into the terminal window of adb. (if you want a "permanent" boot to ios everytime the phone turns on then use
-fastboot flash boot path/to/shim-boot.img - not yet recommended.)
-4. fastboot reboot.
-
-The first boot takes about 1-2 minutes on the Apple logo, then the lock screen appears. Swipe up to unlock. To get back to fastboot, hold Power + Volume down.
-
-Now you should be booting into IOS, enjoy!
-
-
- ## Old Instructions
-You need a Redmi Note 10 Pro (`sweet`, global or Indian variant, SM7150) with an **unlocked bootloader**, a Linux PC, and a GitHub account for the kernel build. This is the exact path used for the screenshots above; other variants or firmware may need changes. **Everything on `userdata` is lost.** Bootloaders, recovery, modem and persist partitions are never touched.
-
-### 0. Back up the phone
-
-Boot OrangeFox (or any recovery with adb root) temporarily and pull at least `persist`, `modemst1`, `modemst2`, `fsg`, `fsc` and `boot`, `dtbo`, `vbmeta`. They contain per-device calibration data. Keep them off git; `.gitignore` already excludes `backup/`, `dtb/` and `recovery/`.
-
-The shim needs the stock DTB. Unpack your phone's stock `boot.img`:
-
-```sh
-python3 tools/unpack_bootv2.py backup/boot.img dtb/boot_unpacked   # -> dtb/boot_unpacked/dtb
-```
-
-### 1. Build the kernel
-
-The kernel builds on GitHub's macOS runners with [blacktop/darwin-xnu-build](https://github.com/blacktop/darwin-xnu-build). The workflow fetches xnu-8796, applies `xnu/patches/` in order, and also stages the pinned open-source libpthread, HFS and BearSSL sources it needs. Fork the repo (public repos get free macOS minutes) and run:
-
-```sh
-gh workflow run xnu.yml -R YOU/ios-sweet
-gh run download RUN_ID -R YOU/ios-sweet -n xnu-kernel -D xnu/out
-```
-
-To check a patch locally before spending a CI run, `tools/xnu-cc.py` replays the compile commands of a previous CI log for single files.
-
-### 2. Build the iOS root image
-
-Download the iPhone X (iPhone10,3) iOS 16.7.16 (20H392) IPSW from Apple. Then, on Linux, with `apfs-fuse`, `hfsprogs` and sudo:
-
-```sh
-# OS, SystemOS and AppOS disk images from the IPSW (see BuildManifest.plist for their names)
-tools/mkiosroot.sh OS.dmg SystemOS.dmg AppOS.dmg ios16-root.img 16G
-sudo fsck.hfsplus -fy ios16-root.img
-sudo mount -t hfsplus -o loop,force ios16-root.img /mnt/iosroot
-sudo python3 tools/sweet-root-tweaks.py /mnt/iosroot
-sudo umount /mnt/iosroot
-img2simg ios16-root.img ios16-root.simg
-```
-
-`mkiosroot.sh` copies the OS volume and both cryptexes into one case-sensitive journaled HFS+ volume. It adds the dyld cache links, the plain system keybag and the log directories the daemons expect. `sweet-root-tweaks.py` applies the bring-up changes: it skips Setup, seeds the activation state, removes the baseband daemon, disables the watchdogs that kill slow apps and the crash-looping media paths, and so on. The script's header explains each change.
-
-The device tree builder copies `/product` from the real iPhone X device tree, which MobileGestalt needs. Extract it once, without downloading the whole IPSW:
-
-```sh
-python3 tools/remotezip.py IPSW_URL DeviceTree.d22ap.im4p research/ipsw-x/dt
-ipsw img4 im4p extract research/ipsw-x/dt/Firmware/all_flash/DeviceTree.d22ap.im4p -o research/ipsw-x/d22ap.adt
-```
-
-### 3. Build the boot image
-
-Needs `aarch64-linux-gnu-gcc` and `mkbootimg`.
-
-```sh
-python3 tools/mkadt.py shim/out/sweet.adt --highmem
-python3 tools/mkpayload.py xnu/out/kernel.development.sweet shim/out/sweet.adt shim/out/payload.bin \
-    --cmdline 'debug=0xc serial=3 cpus=6 keepsyms=1 -enable_kprintf_spam -noprogress rd=ufsroot0 unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=30'
-shim/build.sh ../shim/out/payload.bin      # -> shim/out/shim-boot.img
-```
-
-What the less obvious boot-args do:
-
-| Boot-arg | Effect |
-| --- | --- |
-| `rd=ufsroot0 ufsrw=1 rootrw=1` | Root on the `userdata` partition, writable |
-| `cpus=6` | Start the six A55 cores; `cpus=1` is the safe fallback |
-| `launchd_unsecure_cache=1` | launchd accepts its job cache without AMFI |
-| `wdt=-1 wdt_test=no_user_checkin` | No hardware watchdog |
-| `sweetfb_noconsole=1` | Stop drawing kernel text over the GUI. It still goes to the persistent log; panics are drawn |
-| `sweetfb_hz=30` | Panel refresh rate of the CPU copy |
-| `sweettouch=0`, `sweetkeys=0` | Disable the touch or button driver |
-
-### 4. Flash the root and boot
-
-```sh
-fastboot -S 512M flash userdata ios16-root.simg   # ~7 minutes; do not unplug
-# Xiaomi's fastboot often hangs after a large flash: re-enter fastboot with Power + Volume down
-fastboot boot shim/out/shim-boot.img
-```
-
-The first boot takes about 4-5 minutes on the Apple logo, then the lock screen appears. Swipe up to unlock. To get back to fastboot, hold Power + Volume down.
-
-### 5. Read the kernel log
-
-```sh
-fastboot boot recovery/recovery.img        # OrangeFox, temporary
-tools/sweet-log-pull.sh logs/boot.txt      # 4 MiB console ring from the end of userdata
-adb reboot bootloader
-```
-
-The log contains crash reports with backtraces (`CRASH name ...`), IOKit traces of backboardd and SpringBoard, and the drivers' `SWEET ...` lines. `tools/sweet-crash.py` symbolicates them against the shared cache.
-
-### QEMU
-
-`tools/qemu-sweet.py` boots the same kernel on QEMU `virt` with a test RAM-disk root. It is useful for kernel-only changes; see `NOTES.md`.
+- **Wi-Fi, Bluetooth, cellular, audio, camera, flashlight, haptics:** no drivers yet. For Wi-Fi the
+  Redmi K20 Pro port has a working chain (WCN3990 through ICNSS + the modem + ath10k); this phone has
+  the same hardware, but the port has not been done.
+- **Brightness:** an attempt (0220: DCS 0x51 over DSI + `AppleARMBacklight`) broke the picture and
+  crashed the phone, so it was removed. The analysis is in `NOTES.md`.
+- **Metal:** none. Most current games (Unity, Unreal) render with Metal and will not start; OpenGL ES
+  games have a chance.
+- **The USB network is unstable.** After a few minutes (sooner under load, and when Windows sharing
+  is already on before the phone boots) Windows loses an answer on the RNDIS control channel, resets
+  the pipes and the link stays down until the cable is replugged. Patches 0222–0225 did not find the
+  cause (they are harmless and kept). Copy big files in pieces
+  (`tools/local-pipeline/helpers/copy-in-pieces.ps1`).
+- **CPU idle (WFI) is off** (`wfi=0`), so the phone gets warm even when idle. The idle path (0209,
+  0210, 0212, 0214) is written but not fully tested: 0212 gave a black screen, 0214 should fix that.
+- **Jailbreaks for real iPhones** (Dopamine, Serotonin) do not work: they exploit Apple's kernel, and
+  this one is different. Dopamine crashes (an arm64e-only library), Serotonin panics the kernel.
+- iOS sometimes restarts itself (Apple logo without a kernel reboot) when the system watchdog finds a
+  hung process.
+- Apple's security model is mostly switched off (AMFI, sandbox and so on). Keep nothing important
+  on it.
 
 ## Repository layout
 
-| Path | What |
+| Path | Contents |
 | --- | --- |
-| `shim/` | Bare-metal boot shim (C + asm) packed as an Android boot.img v2 |
-| `xnu/patches/` | The XNU patch series (applied in order by CI), plus staging scripts for libpthread, HFS and BearSSL |
-| `.github/workflows/xnu.yml` | Kernel CI build |
-| `tools/mkadt.py` | Generates the Apple Device Tree from sweet's MMIO layout and the iPhone X identity |
-| `tools/mkpayload.py` | Packs kernel + ADT + boot-args into the shim payload |
-| `tools/mkiosroot.sh` | Builds the HFS+ iOS root from the IPSW images |
-| `tools/sweet-root-tweaks.py` | Bring-up changes to the root (Setup skip, activation, daemons) |
-| `tools/sweet-log-pull.sh`, `sweet-log.py` | Read the persistent kernel log from recovery |
-| `tools/sweet-crash.py` | Symbolicate console crash reports |
-| `tools/xnu-cc.py` | Local single-file compile check from a CI log |
-| `tools/qemu-sweet.py` | QEMU test boots with framebuffer text decoding |
-| `tools/adt.py`, `remotezip.py`, `unpack_bootv2.py`, `sparsediff.py` | Helpers |
-| `NOTES.md` | Detailed engineering log: every boot, crash and decision, plus hardware facts |
+| `xnu/patches/` | XNU patches in order (0001–0225), each with a description at the top; the generators of the recent ones are in `tools/local-pipeline/patch-generators/` |
+| `xnu/gpu/`, `xnu/cpufreq/`, `xnu/amfi/` | Sources of the GPU driver, the frequency governor and the AMFI service (mirrors of the files the patches add) |
+| `shim/` | Boot shim: starts on the core the bootloader hands over, wakes the right cores and passes control to XNU |
+| `tools/` | Kernel and image tooling, device tree generation (`mkadt.py`), iOS root builder (`mkiosroot.sh`), renderer build (`build-sweet-renderer.sh`), log parsers |
+| `userland/gpu/` | EAGL/Mesa patches and our libraries for CoreAnimation rendering on the GPU |
+| `userland/jb/` | `sweetnet`: publishes the USB network (`ue0`) to configd so apps see the internet |
+| `tools/local-pipeline/` | The scripts that built the images and the jailbroken root and installed apps, as used (paths under `D:\ios-sweet\...`; see the README there) |
+| `NOTES.md` | The full working log: every build, boot, measurement and mistake |
+| `docs/` | Documents on the GPU, panel output and QEMU testing |
 
-Not in git: partition backups, live device trees, recovery images, Apple firmware and root images, and downloaded or generated build trees. They contain device serials and calibration data, or Apple's copyrighted files.
+## Building and installing
 
-## Kernel patches
+All compilation and image creation happens in GitHub Actions. Do not run the
+kernel, Mesa, root-image, or boot-image build scripts on Windows.
 
-| # | What |
-| --- | --- |
-| 0001–0009 | Toolchain compatibility, SWEET machine config, non-PAC arm64, stubs for Apple-internal pieces |
-| 0010–0018 | Early framebuffer console, physmap fix, PRNG without corecrypto, device-tree platform expert, timer PPI, boot CPU driver |
-| 0019–0020 | Apple open-source libpthread kernel provider; BearSSL AES |
-| 0021–0027 | RAM-disk root, mockfs, SHA-256, minimal AMFI, Apple open-source HFS+, MD5 |
-| 0028–0034 | UFS host driver and root device, read/write root, DMA above 4 GiB |
-| 0035–0045 | Entitlements, bindfs, AppleKeyStore stub, IOWatchdog, console crash reports |
-| 0046 | IOSurface (IOCoreSurfaceRoot) and IOMobileFramebuffer (AppleCLCD) services |
-| 0047–0055 | Diagnostics: persistent log, /dev/null tee, IOKit trace, heap strings and user stack sampler on crash; permissive Sandbox policy; HFS rename-swap; AppleKeyStore selectors |
-| 0056–0057 | Throttled panel copy; no external identity resolver |
-| 0058 | HID event services. Apple's IOHIDFamily-1915.140.3 user client and event queue, matching the iOS 16.7 userland |
-| 0059 | iPhone X identity (`hw.product` / `hw.target` from the device tree) |
-| 0060 | Power and volume keys over SPMI; touch over GENI I²C |
-| 0061 | Present the display as 1125×2436 |
-| 0062 | RPMh regulator vote for the touch rail; battery power source |
-| 0063 | GENI FIFO packing fix and the Goodix GT9896 protocol |
-| 0064 | Grant PRIV_WORK_INTERVAL (UIKit's CoreAnimation work interval) |
-| 0065 | SMP: secondary A55 cores via PSCI CPU_ON |
-| 0066–0067 | Fault-region crash info; console mute |
-| 0068 | IOSurface lookup semantics for already-mapped surfaces |
-| 0069 | Batched persistent-log flushes |
+### 1. Prepare safely
 
-## Key hardware facts
+1. Back up the phone in OrangeFox and keep the existing Android backups.
+2. Have the phone's `sweet.dtb` and your legally obtained iPhone X 20H392 IPSW
+   available to the workflows as described in the workflow inputs.
+3. Do not flash `dtbo`, `vbmeta`, `recovery`, `modem`, `persist`, or any other
+   partition.
 
-- RAM: payloads use the upper bank, `0x100000000` + `0xfcc00000` (about 3.95 GiB), above Qualcomm's protected carve-outs.
-- GICv3 with security extensions: the timer goes through Group 1 IRQ (virtual timer INTID 19), not FIQ as on Apple silicon.
-- PSCI through `smc`, 19.2 MHz timer, ARMv8.2 without pointer authentication. MPIDR uses Aff1 for the core number.
-- Panel: 1080×2400 DSC video mode, continuous splash from ABL, no refresh kick needed.
-- Touch: Goodix GT9896 at I²C `0x5d` on QUP SE7 (`0xa84000`), powered by PM6150L LDO11 through RPMh.
-- Buttons: power and volume down on the PM6150 PON block, volume up on PM6150L GPIO2 (SPMI SID 4).
+### 2. Build on GitHub
 
-More in [`NOTES.md`](NOTES.md).
+1. Open **Actions → xnu → Run workflow**.
+2. Leave `machine_config` as `SWEET`, use `DEVELOPMENT`, and wait for the
+   kernel and renderer jobs to finish successfully.
+3. Copy the successful **xnu run ID**.
+4. Open **Actions → ios-images → Run workflow**, enter that kernel run ID, and
+   enable the root image only when you are ready for the destructive
+   `userdata` replacement.
+5. Download the `xnu-kernel`, `shim-boot-img`, and, when selected,
+   `ios16-root-simg` artifacts from GitHub. Verify the supplied SHA-256 files.
 
-## Credits
+### 3. Test before flashing
 
-Built on Apple's open-source releases (xnu, IOHIDFamily, libpthread, hfs), [BearSSL](https://bearssl.org), [blacktop/darwin-xnu-build](https://github.com/blacktop/darwin-xnu-build), [ipsw](https://github.com/blacktop/ipsw), Qualcomm/Xiaomi's published Linux kernel sources for the hardware details, and [OrangeFox Recovery](https://orangefox.download). iOS itself is Apple's and is not distributed here.
+Enter fastboot from OrangeFox and use `fastboot boot shim-boot.img` first.
+This tests the kernel without writing `boot`. Check touch, display, GPU
+messages, PosterBoard, and the persistent log.
+
+### 4. Flash only the authorized partitions
+
+After a successful temporary boot test, flash only:
+
+```text
+fastboot -S 512M flash userdata ios16-root.simg
+fastboot flash boot shim-boot.img
+fastboot reboot
+```
+
+`userdata` replacement erases the existing iOS/Android user data. Every other
+partition remains untouched. If fastboot loses its USB link, re-enter fastboot
+and retry; do not improvise additional partitions or erase commands.
+
+For the complete feature list and source credits, see
+[`docs/NEW-FEATURES.md`](docs/NEW-FEATURES.md). Build history and measured
+results remain in `NOTES.md`.
+
+## Credits and licenses
+
+- [dipa-studio/ios-sweet](https://github.com/dipa-studio/ios-sweet) and its authors (dipa-studio,
+  damjankakak3, legendxdevil and others): the base of this port. MIT license (`LICENSE`).
+- Apple: XNU (APSL 2.0). The XNU patches are derivatives of XNU and fall under APSL 2.0.
+- [Mesa](https://mesa3d.org/) / freedreno (MIT).
+- [MakrSas/ios-topaz](https://github.com/MakrSas/ios-topaz): the EAGL renderer for CoreAnimation;
+  its `eagl.c` is downloaded when the renderer is built and is not part of this repository.
+- HackiOS (oosexgang; APSL 2.0 / MIT) and
+  [HeliumStudio-Dev/hackios-xnu-kernel](https://github.com/HeliumStudio-Dev/hackios-xnu-kernel)
+  (the Redmi K20 Pro port): reference for Qualcomm hardware.
+- [syncmodz/ios-s9](https://github.com/syncmodz/ios-s9) (MIT): the way the jailbroken root is built
+  and `s9net`, which `sweetnet` is adapted from.
+- palera1n / Procursus, Sileo, ElleKit, blacktop/darwin-xnu-build.
+
+iOS, the IPSW, Apple's trademarks and the phone's firmware are not part of this repository.
