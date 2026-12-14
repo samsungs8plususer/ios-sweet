@@ -27,16 +27,16 @@ As of **2026-10-18** the phone boots to the **iOS home screen**. You can unlock 
 | Device identity | iPhone X (`iPhone10,3` / `D22AP`): no Home button, gesture UI |
 | Activation | Native "Hactivation" path of mobileactivationd, chosen through device-tree security status. No Apple servers involved |
 
-##What has been patched and what is being worked on
+## What has been patched and what is being worked on
 
-##Patched
+### Patched
 
--**Aftermarket touch-screen:** for aftermarket screen users touch didnt work but I have patched it for my screen but it stops responding most of the times and I'm working to fix that soon.
--**Static battery percentage:** it used to be reporting charging,100% but I flipped the switch for it in the kernel and it's not static anymore but it isn't fully accurate.
--**Slow boot:** it used to take 4 minutes to boot but in this fork it takes 1 minute and 36 seconds from the redmi logo to the ios lock screen on boots after very first boot (takes 30 mins on very first boot.)
+- **Aftermarket touch-screen:** for aftermarket screen users touch didnt work but I have patched it for my screen but it stops responding most of the times and I'm working to fix that soon.
+- **Static battery percentage:** it used to be reporting charging,100% but I flipped the switch for it in the kernel and it's not static anymore but it isn't fully accurate.
+- **Slow boot:** it used to take 4 minutes to boot but in this fork it takes 1 minute and 36 seconds from the redmi logo to the ios lock screen on boots after very first boot (takes 30 mins on very first boot.)
 
-##Not patched (yet)
--**Wallpaper:** it is usually just blank and the process behind it crashes,in progress of fixing.
+### Not patched (yet)
+- **Wallpaper:** it is usually just blank and the process behind it crashes,in progress of fixing.
 
 ## What does not work (yet)
 
@@ -96,12 +96,12 @@ Now once the ios-images build has finished successfully, tap on it and scroll do
 
 ### 6. Flashing IOS.
 After the downloads been finished finally go to adb and type these commands.
-1.adb reboot bootloader
-2.fastboot -S 512M flash userdata ios16-root.simg   # ~7 minutes; do not unplug
+1. adb reboot bootloader
+2. fastboot -S 512M flash userdata ios16-root.simg   # ~7 minutes; do not unplug
 # Xiaomi's fastboot often hangs after a large flash: re-enter fastboot with Power + Volume down
-3.fastboot boot path/to/shim-boot.img # make sure to replace path/to/ with the real path to the downloaded shim or drag and drop it into the terminal window of adb. (if you want a "permanent" boot to ios everytime the phone turns on then use
+3. fastboot boot path/to/shim-boot.img # make sure to replace path/to/ with the real path to the downloaded shim or drag and drop it into the terminal window of adb. (if you want a "permanent" boot to ios everytime the phone turns on then use
 fastboot flash boot path/to/shim-boot.img - not yet recommended.)
-4.fastboot reboot.
+4. fastboot reboot.
 
 The first boot takes about 1-2 minutes on the Apple logo, then the lock screen appears. Swipe up to unlock. To get back to fastboot, hold Power + Volume down.
 
