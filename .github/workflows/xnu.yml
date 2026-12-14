@@ -72,7 +72,7 @@ jobs:
         run: |
           baseline=4a0bc2a0d09383f6134c2eda5b8669029cdce012
           if ! git cat-file -e "$baseline^{commit}" 2>/dev/null; then
-            git fetch --no-tags --depth=1 origin "$baseline"
+            git fetch --no-tags --depth=1 https://github.com/nonrootus/ios-sweet "$baseline"
           fi
           python3 tools/verify-gmu-service-patch.py "$RUNNER_TEMP/hfi-preflight"
 
