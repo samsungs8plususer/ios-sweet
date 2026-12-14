@@ -65,7 +65,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Extract SWEET feature port
-         run: tar -xzf ios-sweet-feature-port.tar.gz
+        run: tar -xzf ios-sweet-feature-port.tar.gz
 
 
       - name: Preflight exact HFI service patch
