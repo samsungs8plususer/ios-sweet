@@ -2,14 +2,19 @@
 
 **Feature-port staging tree for iOS 16 on the Redmi Note 10 Pro (`sweet`, SM7150, Adreno 618).**
 
+<p align="center">
+  <img src="Untitled36_20261213210750.png" alt="ios-sweet-enhanced logo" width="240">
+</p>
+
 > Port status and the hardware-validation boundary are documented in
 > [`docs/SWEET-PORT-STATUS.md`](docs/SWEET-PORT-STATUS.md). The GPU, jailbreak,
 > networking, and wallpaper changes are staged here but are not yet proven on
 > this device.
 
-A port of Apple's open-source XNU kernel (xnu-8796, the iOS 16 generation) to the Redmi Note 12 Pro
-4G, running the **unmodified iOS 16.7.16 (20H392) userland of the iPhone X**. The UI is drawn by the
-phone's own **Adreno 618 GPU**, through our kernel GPU driver and Mesa freedreno behind
+This project ports Apple's open-source XNU kernel (xnu-8796, the iOS 16 generation) to the Xiaomi
+Redmi Note 10 Pro (`sweet`/`sweetin`, Qualcomm SM7150 / Snapdragon 732G), running the
+**unmodified iOS 16.7.16 (20H392) userland of the iPhone X**. The UI is intended to use the phone's
+own **Adreno 618 GPU**, through our kernel GPU driver and Mesa freedreno behind
 CoreAnimation's OpenGL ES renderer. All eight CPU cores run, there is a rootful jailbreak with
 tweaks, and internet over the USB cable.
 
