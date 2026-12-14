@@ -64,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-       - name: Extract SWEET feature port
+      - name: Extract SWEET feature port
         run: tar -xzf ios-sweet-feature-port.tar.gz
 
 
@@ -256,7 +256,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-       - name: Extract SWEET feature port
+      - name: Extract SWEET feature port
         run: tar -xzf ios-sweet-feature-port.tar.gz
 
       - uses: actions/setup-python@v5
