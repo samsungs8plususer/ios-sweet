@@ -1,4 +1,4 @@
-name: ios-images
+﻿name: ios-images
 
 # Builds, on a GitHub Linux runner, the two things the phone needs besides the kernel:
 #   job "bootimg": shim-boot.img   (shim + your xnu kernel + device tree + your phone's DTB)
@@ -37,6 +37,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Extract SWEET feature port
+        run: tar -xzf ios-sweet-feature-port.tar.gz --overwrite
+
+
       - name: Install tools
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,7 +51,9 @@ jobs:
           pip install --break-system-packages cryptography
           # The Ubuntu mkbootimg package lacks its gki module: use the full source
           git clone -q --depth 1 https://github.com/LineageOS/android_system_tools_mkbootimg.git "$HOME/mkbootimg-src"
-          printf '#!/bin/sh\nexec python3 %s/mkbootimg-src/mkbootimg.py "$@"\n' "$HOME" | sudo tee /usr/local/bin/mkbootimg >/dev/null
+          printf '#!/bin/sh
+exec python3 %s/mkbootimg-src/mkbootimg.py "$@"
+' "$HOME" | sudo tee /usr/local/bin/mkbootimg >/dev/null
           sudo chmod +x /usr/local/bin/mkbootimg
           awk --version | head -1
           mkbootimg --help | head -2
@@ -113,6 +119,10 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+
+      - name: Extract SWEET feature port
+        run: tar -xzf ios-sweet-feature-port.tar.gz --overwrite
+
 
       - name: Use the big disk at /mnt
         run: |
@@ -217,3 +227,5 @@ jobs:
             /mnt/work/ios16-root.simg.sha256
           retention-days: 3
           compression-level: 1
+
+
