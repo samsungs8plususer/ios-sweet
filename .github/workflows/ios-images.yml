@@ -51,9 +51,7 @@ jobs:
           pip install --break-system-packages cryptography
           # The Ubuntu mkbootimg package lacks its gki module: use the full source
           git clone -q --depth 1 https://github.com/LineageOS/android_system_tools_mkbootimg.git "$HOME/mkbootimg-src"
-          printf '#!/bin/sh
-exec python3 %s/mkbootimg-src/mkbootimg.py "$@"
-' "$HOME" | sudo tee /usr/local/bin/mkbootimg >/dev/null
+          printf '#!/bin/sh\nexec python3 %s/mkbootimg-src/mkbootimg.py "$@"\n' "$HOME" | sudo tee /usr/local/bin/mkbootimg >/dev/null
           sudo chmod +x /usr/local/bin/mkbootimg
           awk --version | head -1
           mkbootimg --help | head -2
