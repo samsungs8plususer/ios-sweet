@@ -1,0 +1,362 @@
+--- a/bsd/dev/sweet_touch.c
++++ b/bsd/dev/sweet_touch.c
+@@ -2,8 +2,8 @@
+  * SWEET SE7 FIFO I2C / GT9896 Yellowstone / Focaltech 54:52 bring-up.
+  * Call once after the scheduler is running; all work runs on one thread.
+  * Requires ABL-loaded GENI I2C firmware; votes L11C through sweet_rpmh.c.
+- * No firmware/config upload or direct PMIC writes. Only IC data write:
+- * zero to GT9896's event status after reading a report. See touch2/report.md.
++ * No firmware/config upload or direct PMIC writes. IC data writes are limited
++ * to GT9896 event ack, ESD watchdog tick, and reset clear. See touch2/report.md.
+  */
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <sys/param.h>
+@@ -36,8 +36,10 @@
+ /* GT9896 is Yellowstone in Xiaomi sweet-r-oss, not the Berlin protocol. */
+ #define GOODIX_PID_REG   0x4022u
+ #define GOODIX_EVENT_REG 0x4180u
++#define GOODIX_ESD_REG   0x4166u
+ #define GOODIX_HEAD_LEN  8u
+ #define GOODIX_POINT_LEN 8u
++#define GOODIX_ESD_TICK  0xaau
+ 
+ #define SE_STATUS       0x040u
+ #define SE_MCLK         0x048u
+@@ -78,9 +80,48 @@
+ 	int kind, irq_hint;
+ 	uint32_t irq_status, irq_last, active;
+ 	unsigned sent, got;
++	unsigned fail_n[16], fail_tag, ic_resets;
++	uint32_t fail_a, fail_b, fail_c, fail_d;
+ 	int x[TOUCH_MAX], y[TOUCH_MAX];
+ } st;
+ static int touch_sleep_chan;
++
++/* Diagnostic tags for touch_note(); keep in sync with touch_fail_names[]. */
++enum {
++	TT_NONE = 0, TT_ARGS, TT_BUSY, TT_RXCOUNT, TT_DONE, TT_SEERR,
++	TT_HDRREAD, TT_HDRCHK, TT_HDRN, TT_DATAREAD, TT_DATACHK,
++	TT_POINTID, TT_POINTDUP, TT_PEN, TT_ACK, TT_TIMEOUT,
++};
++static const char *const touch_fail_names[16] = {
++	"none", "args", "busy", "rxcount", "done", "seerr",
++	"hdrread", "hdrchk", "hdrst", "dataread", "datachk",
++	"pointid", "pointdup", "pen", "ack", "timeout",
++};
++
++static void
++touch_note(unsigned tag, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
++{
++	if (tag < 16u) {
++		st.fail_n[tag]++;
++	}
++	st.fail_tag = tag;
++	st.fail_a = a;
++	st.fail_b = b;
++	st.fail_c = c;
++	st.fail_d = d;
++}
++
++static void
++touch_print_fail(const char *where)
++{
++	unsigned tag = st.fail_tag < 16u ? st.fail_tag : 0u;
++	printf("SWEET TOUCH: fail[%s] tag=%u(%s) a=%#x b=%#x c=%#x d=%#x "
++	    "hist=%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n", where, tag,
++	    touch_fail_names[tag], st.fail_a, st.fail_b, st.fail_c, st.fail_d,
++	    st.fail_n[1], st.fail_n[2], st.fail_n[3], st.fail_n[4], st.fail_n[5],
++	    st.fail_n[6], st.fail_n[7], st.fail_n[8], st.fail_n[9], st.fail_n[10],
++	    st.fail_n[11], st.fail_n[12], st.fail_n[13], st.fail_n[14], st.fail_n[15]);
++}
+ 
+ static uint32_t
+ touch_rd(vm_offset_t base, uint32_t off)
+@@ -215,25 +256,38 @@
+ touch_msg_run(uint8_t addr, const uint8_t *tx, unsigned nt, uint8_t *rx,
+     unsigned nr, bool stretch)
+ {
+-	if (st.dead || nt > 3 || nr > 90 || (nt && nr) || (!nt && !nr)) {
++	if (st.dead) {
++		return EIO;
++	}
++	if (nt > 3 || nr > 90 || (nt && nr) || (!nt && !nr)) {
++		touch_note(TT_ARGS, nt, nr, 0, 0);
+ 		return EIO;
+ 	}
+ 	if (!touch_wait_clear(st.se, SE_STATUS, 1u)) {
+ 		st.dead = true; /* no other SE7 owner is supported */
++		touch_note(TT_BUSY, touch_rd(st.se, SE_STATUS),
++		    touch_rd(st.se, SE_IRQ), addr, 0);
+ 		printf("SWEET TOUCH: engine busy before addr %#x; status=%#x irq=%#x; will try to recover\n",
+ 		    addr, touch_rd(st.se, SE_STATUS), touch_rd(st.se, SE_IRQ));
+ 		return EBUSY;
+ 	}
+ 	touch_wr(st.se, SE_IRQ_CLR, 0xffffffffu);
+-	touch_wr(st.se, SE_TX_WM, nt ? 1u : 0u);
+ 	touch_wr(st.se, nr ? SE_RX_LEN : SE_TX_LEN, nr ? nr : nt);
+ 	touch_wr(st.se, SE_CMD, ((nr ? 2u : 1u) << 27) |
+ 	    ((uint32_t)addr << 9) | (stretch ? 4u : 0u));
++	/* Linux arms the TX watermark only after the M command is started. */
++	if (nt) {
++		touch_wr(st.se, SE_TX_WM, 1u);
++	}
+ 	int err = ETIMEDOUT;
++	unsigned done_polls = 0;
+ 	for (unsigned i = 0; i < 20000; ++i) {
+ 		uint32_t irq = touch_irq();
+ 		if (irq & SE_ERRORS) {
+ 			err = (irq & SE_NACK) ? ENXIO : EIO;
++			touch_note(TT_SEERR, irq, touch_rd(st.se, SE_STATUS),
++			    touch_rd(st.se, SE_TX_COUNT),
++			    touch_rd(st.se, SE_RX_COUNT));
+ 			/* A completed NACK is normal during address probing. Aborting an
+ 			 * idle sequencer may never produce ABORT_DONE. Wait for completion
+ 			 * and leave a clean idle engine available for the other IC. */
+@@ -259,33 +313,44 @@
+ 			touch_wr(st.se, SE_TX_WM, 0);
+ 		}
+ 		uint32_t count = touch_rd(st.se, SE_RX_COUNT) & 0x1ffffffu;
+-		if (count > 64 || count > (nr - st.got + 3u) / 4u) {
+-			err = EIO;
+-			break;
++		if (count > 64u) {
++			/* Impossible FIFO count: drain a bounded number and recover. */
++			touch_note(TT_RXCOUNT, count, st.got, nr, irq);
++			count = 64u;
+ 		}
+ 		while (count--) {
+ 			uint32_t word = touch_rd(st.se, SE_RX);
+-			for (unsigned j = 0; j < 4 && st.got < nr; ++j) {
+-				rx[st.got++] = (uint8_t)(word >> (8u * j));
++			if (st.got < nr) {
++				for (unsigned j = 0; j < 4 && st.got < nr; ++j) {
++					rx[st.got++] = (uint8_t)(word >> (8u * j));
++				}
++			} else {
++				/* discard padding or stale words */
+ 			}
+ 		}
+ 		/* DONE is checked after draining RX, so final short words aren't lost. */
+ 		if (irq & SE_DONE) {
+-			/* Re-sample after the final drain; a late error must beat DONE. */
+-			irq = touch_irq();
+-			if (irq & SE_ERRORS) {
+-				continue;
+-			}
+-			touch_wr(st.se, SE_IRQ_CLR, irq);
+ 			if (st.got == nr && st.sent == nt) {
++				touch_wr(st.se, SE_IRQ_CLR, irq);
+ 				return 0;
+ 			}
+-			err = EIO;
+-			break;
+-		}
+-		/* Preserve DONE/errors if they arrive during this iteration. */
+-		touch_wr(st.se, SE_IRQ_CLR, irq & (SE_RX_WM_IRQ | SE_RX_LAST | SE_TX_WM_IRQ));
++			/* Leave DONE set and poll the FIFO a little longer. */
++			if (++done_polls > 100u) {
++				touch_wr(st.se, SE_IRQ_CLR, irq);
++				err = EIO;
++				touch_note(TT_DONE, st.got, st.sent, nr, nt);
++				break;
++			}
++			touch_wr(st.se, SE_IRQ_CLR, irq & ~SE_DONE);
++			delay(1);
++			continue;
++		}
++		touch_wr(st.se, SE_IRQ_CLR, irq);
+ 		delay(1);
++	}
++	if (err == ETIMEDOUT) {
++		touch_note(TT_TIMEOUT, touch_rd(st.se, SE_STATUS),
++		    touch_rd(st.se, SE_IRQ), nt, nr);
+ 	}
+ 	touch_abort();
+ 	return err;
+@@ -321,10 +386,23 @@
+ }
+ 
+ static int
++touch_write_reg(uint8_t addr, uint16_t reg, const uint8_t *data, unsigned len)
++{
++	uint8_t tx[4] = {(uint8_t)(reg >> 8), (uint8_t)reg, 0, 0};
++	if (len > 1u) {
++		return EINVAL;
++	}
++	for (unsigned i = 0; i < len; ++i) {
++		tx[2u + i] = data[i];
++	}
++	return touch_msg(addr, tx, len + 2u, NULL, 0, false);
++}
++
++static int
+ touch_goodix_ack(void)
+ {
+-	const uint8_t ack[3] = {GOODIX_EVENT_REG >> 8, GOODIX_EVENT_REG & 0xffu, 0};
+-	return touch_msg(0x5d, ack, sizeof(ack), NULL, 0, false);
++	static const uint8_t zero = 0;
++	return touch_write_reg(0x5d, GOODIX_EVENT_REG, &zero, 1);
+ }
+ 
+ /* Raw read only: 0x8240 is the vendor's generic/older VERSION candidate,
+@@ -400,20 +478,37 @@
+ 	uint32_t mask = 0;
+ 	int err = touch_read(0x5d, GOODIX_EVENT_REG, true, buf, GOODIX_HEAD_LEN);
+ 	if (err) {
++		touch_note(TT_HDRREAD, err, st.irq_status, st.irq_last, 0);
++		(void)touch_goodix_ack();
+ 		return err;
+ 	}
+ 	if (!(buf[0] & 0x80u)) {
+-		/* Do not acknowledge firmware/config requests that we cannot service. */
++		if (!buf[0]) {
++			return 0; /* no new event: retain current contacts */
++		}
+ 		if (buf[0] & 0x40u) {
+-			return ENOTSUP;
+-		}
+-		return 0; /* no new touch frame: retain current contacts */
++			/* Firmware request: read the request byte, then clear it like the vendor. */
++			uint8_t req = 0;
++			int re = touch_read(0x5d, GOODIX_EVENT_REG, true, &req, 1);
++			touch_note(TT_HDRN, 0x40000000u | buf[0], req, re,
++			    st.irq_status);
++			(void)touch_goodix_ack();
++			return 0;
++		}
++		/* Unknown event status: vendor logs it, clears it, and does not fail. */
++		touch_note(TT_HDRN, buf[0], buf[1], buf[2], st.irq_status);
++		(void)touch_goodix_ack();
++		return 0;
+ 	}
+ 	if (!touch_checksum(buf, GOODIX_HEAD_LEN)) {
+-		return EIO; /* header untrusted: no write to the IC */
++		touch_note(TT_HDRCHK, buf[0], buf[1], buf[2],
++		    ((unsigned)buf[6] << 8) | buf[7]);
++		(void)touch_goodix_ack();
++		return EIO;
+ 	}
+ 	unsigned n = buf[2] & 15u;
+ 	if (n > TOUCH_MAX) {
++		touch_note(TT_HDRN, n, buf[0], buf[1], buf[2]);
+ 		(void)touch_goodix_ack();
+ 		return EIO;
+ 	}
+@@ -421,22 +516,46 @@
+ 		err = touch_read(0x5d, GOODIX_EVENT_REG + GOODIX_HEAD_LEN, true,
+ 		    buf + GOODIX_HEAD_LEN, n * GOODIX_POINT_LEN + 2u);
+ 		if (err) {
++			touch_note(TT_DATAREAD, err, st.irq_status, n,
++			    st.irq_last);
++			(void)touch_goodix_ack();
+ 			return err;
+ 		}
+ 		if (!touch_checksum(buf + GOODIX_HEAD_LEN, n * GOODIX_POINT_LEN + 2u)) {
++			touch_note(TT_DATACHK, n, buf[8], buf[9], buf[10]);
+ 			(void)touch_goodix_ack();
+ 			return EIO;
++		}
++		const uint8_t *last = buf + GOODIX_HEAD_LEN +
++		    (n - 1u) * GOODIX_POINT_LEN;
++		/* Vendor Yellowstone pen test: last point's first whole byte is 1 or 3. */
++		if (last[0] == 1u || last[0] == 3u) {
++			touch_note(TT_PEN, n, last[0], last[2], last[4]);
++			err = touch_goodix_ack();
++			if (!err) {
++				touch_report(0, x, y);
++			}
++			return err;
+ 		}
+ 	}
+ 	for (unsigned i = 0; i < n; ++i) {
+ 		const uint8_t *p = buf + GOODIX_HEAD_LEN + i * GOODIX_POINT_LEN;
+ 		unsigned id = p[0] >> 4;
+ 		unsigned px = touch_be16(p + 2), py = touch_be16(p + 4);
+-		/* Low nibble 1/3 denotes pen data in the vendor parser. */
+-		if ((p[0] & 15u) == 1u || (p[0] & 15u) == 3u || id >= TOUCH_MAX ||
+-		    (mask & (1u << id)) || px > 1079 || py > 2399) {
+-			(void)touch_goodix_ack();
+-			return EIO;
++		if (id >= TOUCH_MAX) {
++			/* Vendor breaks out and keeps points parsed so far. */
++			touch_note(TT_POINTID, p[0], px, py, i);
++			break;
++		}
++		if (mask & (1u << id)) {
++			touch_note(TT_POINTDUP, p[0], i, mask, 0);
++			continue;
++		}
++		if (px > 1079u) {
++			px = 1079u;
++		}
++		if (py > 2399u) {
++			py = 2399u;
+ 		}
+ 		mask |= 1u << id;
+ 		x[id] = (int)px;
+@@ -445,6 +564,8 @@
+ 	err = touch_goodix_ack();
+ 	if (!err) {
+ 		touch_report(mask, x, y);
++	} else {
++		touch_note(TT_ACK, err, st.irq_status, n, mask);
+ 	}
+ 	return err;
+ }
+@@ -592,6 +713,10 @@
+ 	touch_wait(2);
+ 	touch_gpio(8, 0, 3, 3, true, true);
+ 	touch_wait(300);
++	/* Vendor goodix_hw_reset clears the dynamic ESD tick register after reset. */
++	const uint8_t zero = 0;
++	(void)touch_write_reg(0x5d, GOODIX_ESD_REG, &zero, 1);
++	st.ic_resets++;
+ }
+ 
+ static void
+@@ -725,6 +850,7 @@
+ 				total_errs++;
+ 				if ((errors++ % 100u) == 0) {
+ 					printf("SWEET TOUCH: report err=%d irq=%#x\n", err, st.irq_status);
++					touch_print_fail("err");
+ 				}
+ 				if (errors == 10) {
+ 					touch_report(0, st.x, st.y); /* release after persistent bad reads */
+@@ -743,17 +869,32 @@
+ 		 * what the Goodix IC answers. A missing heartbeat means the loop is stuck;
+ 		 * pid=ok with hdr=00 means the IC is simply not reporting. A failed PID read
+ 		 * (no finger down) resets the IC. Reads here are 4 bytes or fewer.
++		 * The ESD tick mirrors vendor goodix_ts_esd_work: check that firmware
++		 * cleared the previous 0xAA tick, then arm the next one.
+ 		 */
+ 		if ((++polls % 200u) == 0 && st.kind == TOUCH_GOODIX) {
+-			uint8_t pid[4] = {0}, hdr = 0;
+-			int pe = touch_read(0x5d, 0x4022, true, pid, sizeof(pid));
++			uint8_t pid[4] = {0}, hdr = 0, tick = GOODIX_ESD_TICK, esd = 0;
++			int pe = touch_read(0x5d, GOODIX_PID_REG, true, pid, sizeof(pid));
+ 			int he = touch_read(0x5d, GOODIX_EVENT_REG, true, &hdr, 1);
+-			bool pid_ok = !pe && pid[0] == '9' && pid[1] == '8' && pid[2] == '9' && pid[3] == '6';
+-			printf("SWEET TOUCH: hb polls=%u reports=%u errs=%u pid=%s(err %d) hdr=%02x(err %d)\n",
+-			    polls, touch_reports, total_errs, pid_ok ? "ok" : "BAD", pe, hdr, he);
++			/* Vendor order: inspect last tick, then arm the next one. */
++			int er = touch_read(0x5d, GOODIX_ESD_REG, true, &esd, 1);
++			int ew = er ? er : touch_write_reg(0x5d, GOODIX_ESD_REG, &tick, 1);
++			bool pid_ok = !pe && pid[0] == '9' && pid[1] == '8' &&
++			    pid[2] == '9' && pid[3] == '6';
++			unsigned tag = st.fail_tag < 16u ? st.fail_tag : 0u;
++			printf("SWEET TOUCH: hb polls=%u reports=%u errs=%u pid=%s(%02x%02x%02x%02x err %d) hdr=%02x(err %d) esd=%02x(w%d r%d) resets=%u fail=%u(%u,%#x,%#x,%#x,%#x)\n",
++			    polls, touch_reports, total_errs, pid_ok ? "ok" : "BAD",
++			    pid[0], pid[1], pid[2], pid[3], pe, hdr, he, esd, ew, er,
++			    st.ic_resets, tag, st.fail_n[tag], st.fail_a, st.fail_b,
++			    st.fail_c, st.fail_d);
+ 			if (!pid_ok && !st.active && !st.dead) {
+ 				printf("SWEET TOUCH: health read failed; resetting the IC\n");
+ 				touch_ic_reset();
++			} else if ((er || esd == GOODIX_ESD_TICK) && !st.dead) {
++				printf("SWEET TOUCH: ESD check failed (read err %d, value %#x); resetting the IC\n",
++				    er, esd);
++				touch_ic_reset();
++				touch_report(0, st.x, st.y);
+ 			}
+ 		}
+ 		touch_wait(10);
