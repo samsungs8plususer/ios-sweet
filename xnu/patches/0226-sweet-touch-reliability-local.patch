@@ -11,23 +11,39 @@
   */
  #if defined(ARM64_BOARD_CONFIG_SWEET)
  #include <sys/param.h>
-@@ -36,8 +36,10 @@
+@@ -36,8 +36,15 @@
  /* GT9896 is Yellowstone in Xiaomi sweet-r-oss, not the Berlin protocol. */
  #define GOODIX_PID_REG   0x4022u
  #define GOODIX_EVENT_REG 0x4180u
 +#define GOODIX_ESD_REG   0x4166u
  #define GOODIX_HEAD_LEN  8u
  #define GOODIX_POINT_LEN 8u
++#define GOODIX_PRE_LEN   19u  /* vendor pre-read: header + 8 + 3 look-ahead */
++#define GOODIX_RAW_MAX   48u  /* raw diagnostic capture, up to 4 points */
++#define GOODIX_TRIES     3u
 +#define GOODIX_ESD_TICK  0xaau
++#define TOUCH_ERR_RELEASE 100u  /* sustained bad polls (~1 s) before release */
++#define TOUCH_ERR_RESET   150u  /* reset the IC only after contacts released */
  
  #define SE_STATUS       0x040u
  #define SE_MCLK         0x048u
-@@ -78,11 +80,50 @@
+@@ -59,6 +66,8 @@
+ #define SE_HW_TX        0xe24u
+ #define SE_HW_RX        0xe28u
+ #define SE_TX_WM        0x80cu
++#define SE_RX_WM        0x810u
++#define SE_RX_RFR       0x814u
+ #define SE_RX_WM_IRQ    (1u << 26)
+ #define SE_RX_LAST      (1u << 27)
+ #define SE_TX_WM_IRQ    (1u << 30)
+@@ -78,11 +87,72 @@
  	int kind, irq_hint;
  	uint32_t irq_status, irq_last, active;
  	unsigned sent, got;
 +	unsigned fail_n[16], fail_tag, ic_resets;
++	unsigned fail_raw_len;
 +	uint32_t fail_a, fail_b, fail_c, fail_d;
++	uint8_t fail_raw[GOODIX_RAW_MAX];
  	int x[TOUCH_MAX], y[TOUCH_MAX];
  } st;
  static int touch_sleep_chan;
@@ -57,6 +73,19 @@
 +	st.fail_b = b;
 +	st.fail_c = c;
 +	st.fail_d = d;
++	st.fail_raw_len = 0;
++}
++
++static void
++touch_note_raw(unsigned tag, const uint8_t *buf, unsigned len,
++    uint32_t a, uint32_t b, uint32_t c, uint32_t d)
++{
++	touch_note(tag, a, b, c, d);
++	if (len > sizeof(st.fail_raw)) {
++		len = sizeof(st.fail_raw);
++	}
++	memcpy(st.fail_raw, buf, len);
++	st.fail_raw_len = len;
 +}
 +
 +static void
@@ -69,11 +98,26 @@
 +	    st.fail_n[1], st.fail_n[2], st.fail_n[3], st.fail_n[4], st.fail_n[5],
 +	    st.fail_n[6], st.fail_n[7], st.fail_n[8], st.fail_n[9], st.fail_n[10],
 +	    st.fail_n[11], st.fail_n[12], st.fail_n[13], st.fail_n[14], st.fail_n[15]);
++	if (st.fail_raw_len) {
++		char line[GOODIX_RAW_MAX * 3u + 1u];
++		for (unsigned i = 0; i < st.fail_raw_len; ++i) {
++			(void)snprintf(line + i * 3u, 4, "%02x ", st.fail_raw[i]);
++		}
++		printf("SWEET TOUCH: fail[%s] raw: %s\n", where, line);
++	}
 +}
  
  static uint32_t
  touch_rd(vm_offset_t base, uint32_t off)
-@@ -217,25 +258,38 @@
+@@ -178,6 +248,7 @@
+ static void
+ touch_abort(void)
+ {
++	touch_wr(st.se, SE_TX_WM, 0);
+ 	touch_wr(st.se, SE_CTRL, 2); /* abort M command, release held bus */
+ 	bool done = false;
+ 	for (unsigned i = 0; i < 5000; ++i) {
+@@ -217,25 +288,39 @@
  touch_msg_run(uint8_t addr, const uint8_t *tx, unsigned nt, uint8_t *rx,
      unsigned nr, bool stretch)
  {
@@ -111,10 +155,11 @@
 +			touch_note(TT_SEERR, irq, touch_rd(st.se, SE_STATUS),
 +			    touch_rd(st.se, SE_TX_COUNT),
 +			    touch_rd(st.se, SE_RX_COUNT));
++			touch_wr(st.se, SE_TX_WM, 0); /* Linux disables TX watermark on error */
  			/* A completed NACK is normal during address probing. Aborting an
  			 * idle sequencer may never produce ABORT_DONE. Wait for completion
  			 * and leave a clean idle engine available for the other IC. */
-@@ -261,33 +315,44 @@
+@@ -261,33 +346,44 @@
  			touch_wr(st.se, SE_TX_WM, 0);
  		}
  		uint32_t count = touch_rd(st.se, SE_RX_COUNT) & 0x1ffffffu;
@@ -175,7 +220,7 @@
  	}
  	touch_abort();
  	return err;
-@@ -323,10 +388,23 @@
+@@ -323,10 +419,23 @@
  }
  
  static int
@@ -201,112 +246,252 @@
  }
  
  /* Raw read only: 0x8240 is the vendor's generic/older VERSION candidate,
-@@ -402,20 +480,37 @@
- 	uint32_t mask = 0;
- 	int err = touch_read(0x5d, GOODIX_EVENT_REG, true, buf, GOODIX_HEAD_LEN);
- 	if (err) {
+@@ -394,64 +503,159 @@
+ 	st.active = mask;
+ }
+ 
++/*
++ * Match vendor Yellowstone: first read 19 bytes at coor (header + first point
++ * + 3 look-ahead bytes; these are the checksum and extra byte for n == 1, or
++ * the first 3 bytes of point 1 for n > 1). When n > 1, read the remaining
++ * (n-1)*8 bytes at coor + 19. The header checksum covers bytes 0..7; the point
++ * checksum covers bytes 8..8+8n+1, with one extra byte at 8+8n+2. Corrupt
++ * frames are retried unacknowledged; after the final retry the event is cleared
++ * with zero like the vendor IRQ handler does even when parsing fails.
++ */
++static int
++touch_goodix_read_frame(uint8_t *buf, unsigned *count)
++{
++	int err = touch_read(0x5d, GOODIX_EVENT_REG, true, buf, GOODIX_PRE_LEN);
++	if (err) {
 +		touch_note(TT_HDRREAD, err, st.irq_status, st.irq_last, 0);
-+		(void)touch_goodix_ack();
- 		return err;
- 	}
- 	if (!(buf[0] & 0x80u)) {
--		/* Do not acknowledge firmware/config requests that we cannot service. */
-+		if (!buf[0]) {
-+			return 0; /* no new event: retain current contacts */
++		return err;
++	}
++	if (!touch_checksum(buf, GOODIX_HEAD_LEN)) {
++		touch_note_raw(TT_HDRCHK, buf, GOODIX_PRE_LEN, buf[0], buf[1], buf[2],
++		    ((unsigned)buf[6] << 8) | buf[7]);
++		return EIO;
++	}
++	if (!(buf[0] & 0x80u)) {
++		*count = 0;
++		return 0; /* idle or non-touch event; caller handles status */
++	}
++	unsigned n = buf[2] & 15u;
++	if (n > TOUCH_MAX) {
++		touch_note_raw(TT_HDRN, buf, GOODIX_PRE_LEN, n, buf[0], buf[1], buf[2]);
++		return EIO;
++	}
++	if (n > 1u) {
++		/* Vendor Yellowstone reads the rest of the points at coor + 19. */
++		err = touch_read(0x5d, GOODIX_EVENT_REG + GOODIX_PRE_LEN, true,
++		    buf + GOODIX_PRE_LEN, (n - 1u) * GOODIX_POINT_LEN);
++		if (err) {
++			touch_note(TT_DATAREAD, err, st.irq_status, n, st.irq_last);
++			return err;
 +		}
- 		if (buf[0] & 0x40u) {
++	}
++	if (n && !touch_checksum(buf + GOODIX_HEAD_LEN,
++	    n * GOODIX_POINT_LEN + 2u)) {
++		touch_note_raw(TT_DATACHK, buf,
++		    GOODIX_HEAD_LEN + n * GOODIX_POINT_LEN + 3u,
++		    n, buf[8], buf[9], buf[10]);
++		return EIO;
++	}
++	*count = n;
++	return 0;
++}
++
+ static int
+ touch_goodix(void)
+ {
+-	uint8_t buf[90];
++	uint8_t buf[GOODIX_HEAD_LEN + TOUCH_MAX * GOODIX_POINT_LEN + 3u];
+ 	int x[TOUCH_MAX] = {0}, y[TOUCH_MAX] = {0};
+ 	uint32_t mask = 0;
+-	int err = touch_read(0x5d, GOODIX_EVENT_REG, true, buf, GOODIX_HEAD_LEN);
+-	if (err) {
+-		return err;
+-	}
+-	if (!(buf[0] & 0x80u)) {
+-		/* Do not acknowledge firmware/config requests that we cannot service. */
+-		if (buf[0] & 0x40u) {
 -			return ENOTSUP;
 -		}
 -		return 0; /* no new touch frame: retain current contacts */
-+			/* Firmware request: read the request byte, then clear it like the vendor. */
-+			uint8_t req = 0;
-+			int re = touch_read(0x5d, GOODIX_EVENT_REG, true, &req, 1);
-+			touch_note(TT_HDRN, 0x40000000u | buf[0], req, re,
-+			    st.irq_status);
-+			(void)touch_goodix_ack();
-+			return 0;
-+		}
-+		/* Unknown event status: vendor logs it, clears it, and does not fail. */
-+		touch_note(TT_HDRN, buf[0], buf[1], buf[2], st.irq_status);
-+		(void)touch_goodix_ack();
-+		return 0;
- 	}
- 	if (!touch_checksum(buf, GOODIX_HEAD_LEN)) {
+-	}
+-	if (!touch_checksum(buf, GOODIX_HEAD_LEN)) {
 -		return EIO; /* header untrusted: no write to the IC */
-+		touch_note(TT_HDRCHK, buf[0], buf[1], buf[2],
-+		    ((unsigned)buf[6] << 8) | buf[7]);
-+		(void)touch_goodix_ack();
-+		return EIO;
- 	}
- 	unsigned n = buf[2] & 15u;
- 	if (n > TOUCH_MAX) {
-+		touch_note(TT_HDRN, n, buf[0], buf[1], buf[2]);
- 		(void)touch_goodix_ack();
- 		return EIO;
- 	}
-@@ -423,11 +518,26 @@
- 		err = touch_read(0x5d, GOODIX_EVENT_REG + GOODIX_HEAD_LEN, true,
- 		    buf + GOODIX_HEAD_LEN, n * GOODIX_POINT_LEN + 2u);
- 		if (err) {
-+			touch_note(TT_DATAREAD, err, st.irq_status, n,
-+			    st.irq_last);
-+			(void)touch_goodix_ack();
+-	}
+-	unsigned n = buf[2] & 15u;
+-	if (n > TOUCH_MAX) {
+-		(void)touch_goodix_ack();
+-		return EIO;
+-	}
+-	if (n) {
+-		err = touch_read(0x5d, GOODIX_EVENT_REG + GOODIX_HEAD_LEN, true,
+-		    buf + GOODIX_HEAD_LEN, n * GOODIX_POINT_LEN + 2u);
+-		if (err) {
++	unsigned n = 0;
++	int err = EIO;
++
++	for (unsigned attempt = 0; attempt < GOODIX_TRIES; ++attempt) {
++		mask = 0;
++		memset(x, 0, sizeof(x));
++		memset(y, 0, sizeof(y));
++		err = touch_goodix_read_frame(buf, &n);
++		if (!err) {
++			if (!(buf[0] & 0x80u)) {
++				if (!buf[0]) {
++					return 0; /* no new event: retain current contacts */
++				}
++				if (buf[0] & 0x40u) {
++					/* Firmware request: read the request byte, then clear it like the vendor. */
++					uint8_t req = 0;
++					int re = touch_read(0x5d, GOODIX_EVENT_REG, true, &req, 1);
++					touch_note(TT_HDRN, 0x40000000u | buf[0], req, re,
++					    st.irq_status);
++				} else {
++					/* Unknown event status: vendor logs it, clears it, and does not fail. */
++					touch_note(TT_HDRN, buf[0], buf[1], buf[2], st.irq_status);
++				}
++				(void)touch_goodix_ack();
++				return 0;
++			}
++			if (!n) {
++				break; /* valid release frame */
++			}
++			const uint8_t *last = buf + GOODIX_HEAD_LEN +
++			    (n - 1u) * GOODIX_POINT_LEN;
++			/* Vendor Yellowstone pen test: last point's first whole byte is 1 or 3. */
++			if (last[0] == 1u || last[0] == 3u) {
++				touch_note(TT_PEN, n, last[0], last[2], last[4]);
++				err = touch_goodix_ack();
++				if (!err) {
++					touch_report(0, x, y);
++				}
++				return err;
++			}
++			bool bad = false;
++			for (unsigned i = 0; i < n; ++i) {
++				const uint8_t *p = buf + GOODIX_HEAD_LEN + i * GOODIX_POINT_LEN;
++				unsigned id = p[0] >> 4;
++				unsigned px = touch_be16(p + 2), py = touch_be16(p + 4);
++				if (touch_k6a) {
++					/* Live k6a FDT: 8640 x 19200 raw -> 1080 x 2400. */
++					px /= 8;
++					py /= 8;
++				}
++				if (id >= TOUCH_MAX) {
++					touch_note_raw(TT_POINTID, buf,
++					    GOODIX_HEAD_LEN + n * GOODIX_POINT_LEN + 3u,
++					    p[0], px, py, i);
++					bad = true;
++					break;
++				}
++				if (mask & (1u << id)) {
++					touch_note_raw(TT_POINTDUP, buf,
++					    GOODIX_HEAD_LEN + n * GOODIX_POINT_LEN + 3u,
++					    p[0], i, mask, 0);
++					bad = true;
++					break;
++				}
++				if ((px == 0u && py == 0u) || px > 1079u || py > 2399u) {
++					/* Never clamp corrupt coordinates to an edge contact. */
++					touch_note_raw(TT_POINTID, buf,
++					    GOODIX_HEAD_LEN + n * GOODIX_POINT_LEN + 3u,
++					    p[0], px, py, i);
++					bad = true;
++					break;
++				}
++				mask |= 1u << id;
++				x[id] = (int)px;
++				y[id] = (int)py;
++			}
++			if (!bad) {
++				break; /* valid touch frame */
++			}
++			err = EIO;
++		}
++		if (st.dead || attempt + 1u >= GOODIX_TRIES) {
++			if (!st.dead) {
++				(void)touch_goodix_ack(); /* resync after repeated corrupt frames */
++			}
  			return err;
  		}
- 		if (!touch_checksum(buf + GOODIX_HEAD_LEN, n * GOODIX_POINT_LEN + 2u)) {
-+			touch_note(TT_DATACHK, n, buf[8], buf[9], buf[10]);
- 			(void)touch_goodix_ack();
- 			return EIO;
-+		}
-+		const uint8_t *last = buf + GOODIX_HEAD_LEN +
-+		    (n - 1u) * GOODIX_POINT_LEN;
-+		/* Vendor Yellowstone pen test: last point's first whole byte is 1 or 3. */
-+		if (last[0] == 1u || last[0] == 3u) {
-+			touch_note(TT_PEN, n, last[0], last[2], last[4]);
-+			err = touch_goodix_ack();
-+			if (!err) {
-+				touch_report(0, x, y);
-+			}
-+			return err;
- 		}
- 	}
- 	for (unsigned i = 0; i < n; ++i) {
-@@ -439,11 +549,20 @@
- 			px /= 8;
- 			py /= 8;
- 		}
+-		if (!touch_checksum(buf + GOODIX_HEAD_LEN, n * GOODIX_POINT_LEN + 2u)) {
+-			(void)touch_goodix_ack();
+-			return EIO;
+-		}
+-	}
+-	for (unsigned i = 0; i < n; ++i) {
+-		const uint8_t *p = buf + GOODIX_HEAD_LEN + i * GOODIX_POINT_LEN;
+-		unsigned id = p[0] >> 4;
+-		unsigned px = touch_be16(p + 2), py = touch_be16(p + 4);
+-		if (touch_k6a) {
+-			/* Live k6a FDT: 8640 x 19200 raw -> 1080 x 2400. */
+-			px /= 8;
+-			py /= 8;
+-		}
 -		/* Low nibble 1/3 denotes pen data in the vendor parser. */
 -		if ((p[0] & 15u) == 1u || (p[0] & 15u) == 3u || id >= TOUCH_MAX ||
 -		    (mask & (1u << id)) || px > 1079 || py > 2399) {
 -			(void)touch_goodix_ack();
 -			return EIO;
-+		if (id >= TOUCH_MAX) {
-+			/* Vendor breaks out and keeps points parsed so far. */
-+			touch_note(TT_POINTID, p[0], px, py, i);
-+			break;
-+		}
-+		if (mask & (1u << id)) {
-+			touch_note(TT_POINTDUP, p[0], i, mask, 0);
-+			continue;
-+		}
-+		if (px > 1079u) {
-+			px = 1079u;
-+		}
-+		if (py > 2399u) {
-+			py = 2399u;
- 		}
- 		mask |= 1u << id;
- 		x[id] = (int)px;
-@@ -452,6 +571,8 @@
- 	err = touch_goodix_ack();
+-		}
+-		mask |= 1u << id;
+-		x[id] = (int)px;
+-		y[id] = (int)py;
+-	}
+-	err = touch_goodix_ack();
++		delay(1); /* retry the same unacknowledged event */
++	}
  	if (!err) {
- 		touch_report(mask, x, y);
-+	} else {
-+		touch_note(TT_ACK, err, st.irq_status, n, mask);
+-		touch_report(mask, x, y);
++		err = touch_goodix_ack();
++		if (!err) {
++			touch_report(mask, x, y);
++		} else {
++			touch_note(TT_ACK, err, st.irq_status, n, mask);
++		}
  	}
  	return err;
  }
-@@ -599,6 +720,10 @@
+@@ -508,12 +712,13 @@
+ {
+ 	uint32_t fw = touch_rd(st.se, SE_FW);
+ 	uint32_t tx = touch_rd(st.se, SE_HW_TX), rx = touch_rd(st.se, SE_HW_RX);
++	uint32_t tx_depth = (tx >> 16) & 0x3fu;
+ 	printf("SWEET TOUCH: se7 fw=%#x proto=%u status=%#x tx=%#x rx=%#x ios=%#x\n",
+ 	    fw, (fw >> 8) & 0xffu, touch_rd(st.se, SE_STATUS), tx, rx,
+ 	    touch_rd(st.se, 0x908));
+ 	if (((fw >> 8) & 0xffu) != 3u || (touch_rd(st.se, 0x64) & 1u) ||
+ 	    ((tx >> 24) & 0x3fu) != 32u || ((rx >> 24) & 0x3fu) != 32u ||
+-	    ((tx >> 16) & 0x3fu) < 2u || ((rx >> 16) & 0x3fu) < 2u) {
++	    tx_depth < 2u || ((rx >> 16) & 0x3fu) < 2u) {
+ 		printf("SWEET TOUCH: need ABL-loaded I2C firmware and 32-bit FIFOs; probes skipped\n");
+ 		return false;
+ 	}
+@@ -541,8 +746,9 @@
+ 	touch_wr(st.se, 0x284, SE_PACK0);
+ 	touch_wr(st.se, 0x288, SE_PACK1);
+ 	touch_wr(st.se, SE_TX_WM, 0);
+-	touch_wr(st.se, 0x810, 0);
+-	touch_wr(st.se, 0x814, ((rx >> 16) & 0x3fu) - 1u);
++	/* Linux geni_se_init(se, tx_wm=tx_depth-1, rx_rfr=tx_depth). */
++	touch_wr(st.se, SE_RX_WM, tx_depth - 1u);
++	touch_wr(st.se, SE_RX_RFR, tx_depth);
+ 	touch_wr(st.se, SE_IRQ_EN, SE_EVENTS);
+ 	printf("SWEET TOUCH: packing tx=%#x/%#x rx=%#x/%#x gran=%#x\n",
+ 	    touch_rd(st.se, 0x260), touch_rd(st.se, 0x264),
+@@ -576,6 +782,7 @@
+ 		    touch_rd(st.se, SE_RX_COUNT));
+ 	}
+ 	st.dead = false;
++	touch_wr(st.se, SE_TX_WM, 0);
+ 	if (status & 1u) {
+ 		touch_abort(); /* may mark the engine dead again */
+ 	}
+@@ -599,6 +806,10 @@
  	touch_wait(2);
  	touch_gpio(8, 0, 3, 3, true, true);
  	touch_wait(300);
@@ -317,15 +502,28 @@
  }
  
  static void
-@@ -732,6 +857,7 @@
+@@ -732,14 +943,16 @@
  				total_errs++;
  				if ((errors++ % 100u) == 0) {
  					printf("SWEET TOUCH: report err=%d irq=%#x\n", err, st.irq_status);
 +					touch_print_fail("err");
  				}
- 				if (errors == 10) {
- 					touch_report(0, st.x, st.y); /* release after persistent bad reads */
-@@ -750,17 +876,32 @@
+-				if (errors == 10) {
+-					touch_report(0, st.x, st.y); /* release after persistent bad reads */
++				if (errors == TOUCH_ERR_RELEASE) {
++					touch_report(0, st.x, st.y); /* retain hover across short bursts */
+ 				}
+-				if ((errors % 500u) == 50u) {
+-					/* About 0.5 s of continuous failures, then every 5 s: reset the IC. */
++				if ((errors % 500u) == TOUCH_ERR_RESET) {
++					/* After ~1.5 s of continuous failures, then every 5 s: reset the IC. */
+ 					printf("SWEET TOUCH: %u consecutive read errors; resetting the IC\n", errors);
+ 					touch_ic_reset();
++					touch_report(0, st.x, st.y);
+ 				}
+ 			} else {
+ 				errors = 0;
+@@ -750,17 +963,32 @@
  		 * what the Goodix IC answers. A missing heartbeat means the loop is stuck;
  		 * pid=ok with hdr=00 means the IC is simply not reporting. A failed PID read
  		 * (no finger down) resets the IC. Reads here are 4 bytes or fewer.
