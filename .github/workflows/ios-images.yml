@@ -97,7 +97,7 @@ jobs:
           sudo python3 tools/mkadt.py shim/out/sweet.adt --highmem
           sudo python3 tools/mkpayload.py xnu/out/kernel.development.sweet shim/out/sweet.adt shim/out/payload.bin \
             --cmdline "$BOOT_CMDLINE"
-          shim/build.sh ../shim/out/payload.bin
+sba      bash shim/build.sh ../shim/out/payload.bin
           sudo ls -l shim/out/shim-boot.img
           sha256sum shim/out/shim-boot.img | tee shim/out/shim-boot.img.sha256
           sudo python3 tools/unpack_bootv2.py shim/out/shim-boot.img /tmp/chk > /tmp/chk.txt || true
