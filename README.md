@@ -74,7 +74,7 @@ board-specific `sweet` validation still required.
   0210, 0212, 0214) is written but not fully tested: 0212 gave a black screen, 0214 should fix that.
 - **Jailbreaks for real iPhones** (Dopamine, Serotonin) do not work: they exploit Apple's kernel, and
   this one is different. Dopamine crashes (an arm64e-only library), Serotonin panics the kernel.
-- iOS sometimes restarts itself (Apple logo without a kernel reboot) when the system watchdog finds a
+- iOS sometimes SOMETIMES restarts itself (Apple logo without a kernel reboot) when the system watchdog finds a
   hung process.
 - Apple's security model is mostly switched off (AMFI, sandbox and so on). Keep nothing important
   on it.
@@ -130,7 +130,7 @@ important)
 2. Back up the phone in OrangeFox and keep the existing Android backups.
 ( backup EVERY PARTITION AND DATA AND BACKUP MODEM TOO AS THIS WILL RESULT IN DATA LOSS IF YOU HAVENT BACKED UP YOUR DATA AND POSSIBLY SOFT/HARD BRICKS!)
 
-3.Do not flash `dtbo`, `vbmeta`, `recovery`, `modem`, `persist`, `bootloader`, or any other partition unless its userdata and boot then thats ok.
+2.Do not flash `dtbo`, `vbmeta`, `recovery`, `modem`, `persist`, `bootloader`, or any other partition unless its userdata and boot then thats ok.
 
 ### 2. Build on GitHub
 1. Fork this repository and go on your forked repository.
