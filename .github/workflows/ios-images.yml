@@ -93,14 +93,14 @@ jobs:
 
       - name: Build payload and boot image
         run: |
-          mkdir -p shim/out
-          python3 tools/mkadt.py shim/out/sweet.adt --highmem
-          python3 tools/mkpayload.py xnu/out/kernel.development.sweet shim/out/sweet.adt shim/out/payload.bin \
+          sudo mkdir -p shim/out
+          sudo python3 tools/mkadt.py shim/out/sweet.adt --highmem
+          sudo python3 tools/mkpayload.py xnu/out/kernel.development.sweet shim/out/sweet.adt shim/out/payload.bin \
             --cmdline "$BOOT_CMDLINE"
           shim/build.sh ../shim/out/payload.bin
-          ls -l shim/out/shim-boot.img
+          sudo ls -l shim/out/shim-boot.img
           sha256sum shim/out/shim-boot.img | tee shim/out/shim-boot.img.sha256
-          python3 tools/unpack_bootv2.py shim/out/shim-boot.img /tmp/chk > /tmp/chk.txt || true
+         sudo python3 tools/unpack_bootv2.py shim/out/shim-boot.img /tmp/chk > /tmp/chk.txt || true
           cat /tmp/chk.txt
 
       - uses: actions/upload-artifact@v4
