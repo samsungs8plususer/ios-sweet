@@ -137,7 +137,7 @@ important)
 2. Open **Actions → xnu → Run workflow**.
 3. Leave `machine_config` as `SWEET`, use `DEVELOPMENT`, and wait for the
    kernel and renderer jobs to finish successfully.
-4. Copy the successful **xnu run ID** in the xnu run link (the numbers at the end).
+4. Copy the successful **xnu run ID** in the xnu run link (the numbers after "actions/runs/<numbers here>).
 5. Open **Actions → ios-images → Run workflow**, enter that text into the kernel run ID text box, and
    enable the root image only when you are ready for the destructive
    `userdata` replacement.
