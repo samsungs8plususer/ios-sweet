@@ -1,4 +1,6 @@
-# ios-sweet — Redmi Note 10 Pro (`sweet`)
+# ios-sweet-enhanced — Redmi Note 10 Pro (`sweet`)
+
+(this is a attempt to make a improved and possibly better version of ios-sweet from dipa-studio, yes this was forked from him so credits to him are at the bottom of this readme.)
 
 **Feature-port staging tree for iOS 16 on the Redmi Note 10 Pro (`sweet`, SM7150, Adreno 618).**
 
@@ -97,24 +99,50 @@ All compilation and image creation happens in GitHub Actions. Do not run the
 kernel, Mesa, root-image, or boot-image build scripts on Windows.
 
 ### 1. Prepare safely
+*Disclaimer (read this, seriously)*
 
-1. Back up the phone in OrangeFox and keep the existing Android backups.
-2. Have the phone's `sweet.dtb` and your legally obtained iPhone X 20H392 IPSW
-   available to the workflows as described in the workflow inputs.
-3. Do not flash `dtbo`, `vbmeta`, `recovery`, `modem`, `persist`, or any other
-   partition.
+This is an unofficial, experimental, unfinished port provided "AS IS", without warranty of any kind. It's iOS on a Xiaomi. Apple didn't approve this, Xiaomi didn't approve this, I barely approve this.
+
+Flashing it modifies your phone's system. You do this entirely AT YOUR OWN RISK.
+
+I am NOT responsible for bricked devices, data loss, lost warranty, dead SD/UFS storage, damaged EFS/IMEI, boot loops, overheating, or anything else that happens to your phone, your data, your computer, or your sleep schedule. Requirements said brain (super important), 1-2 hours, and patience. If you brought none of those, that's not my bug.
+
+Installing ERASES EVERYTHING on the phone (userdata and internal storage). Yes, everything. Your photos too. Back up first, and keep a copy of your EFS partition somewhere safe. Never share your EFS backup, IMEI or serial number with anyone, not even me.
+
+If you followed every step properly and the build itself was broken, tell me and I'll try to fix it. If you skipped steps and bricked it, congratulations, you are now liable for your own speedrun.
+
+1. Requirements
+
+1.PC/Laptop with Linux/windows/macos and adb & fastboot installed and minimum 30gb of free space (the ios16-root-sing file unzipped is 10/20gb so that's why this much space is
+important)
+
+2.Xiaomi/Redmi Note 10 Pro Phone
+(obviously)
+
+3.USB C to USB A Data Cable
+
+4.Brain(super important)
+
+5.A drink/snacks (optional but useful while waiting for the workflow for the simg building and then unzipping to finish)
+
+6. 1/2 hours of time and patience
+
+2. Back up the phone in OrangeFox and keep the existing Android backups.
+( backup EVERY PARTITION AND DATA AND BACKUP MODEM TOO AS THIS WILL RESULT IN DATA LOSS IF YOU HAVENT BACKED UP YOUR DATA AND POSSIBLY SOFT/HARD BRICKS!)
+
+3.Do not flash `dtbo`, `vbmeta`, `recovery`, `modem`, `persist`, `bootloader`, or any other partition unless its userdata and boot then thats ok.
 
 ### 2. Build on GitHub
-
-1. Open **Actions → xnu → Run workflow**.
-2. Leave `machine_config` as `SWEET`, use `DEVELOPMENT`, and wait for the
+1. Fork this repository and go on your forked repository.
+2. Open **Actions → xnu → Run workflow**.
+3. Leave `machine_config` as `SWEET`, use `DEVELOPMENT`, and wait for the
    kernel and renderer jobs to finish successfully.
-3. Copy the successful **xnu run ID**.
-4. Open **Actions → ios-images → Run workflow**, enter that kernel run ID, and
+4. Copy the successful **xnu run ID** in the xnu run link (the numbers at the end).
+5. Open **Actions → ios-images → Run workflow**, enter that text into the kernel run ID text box, and
    enable the root image only when you are ready for the destructive
    `userdata` replacement.
-5. Download the `xnu-kernel`, `shim-boot-img`, and, when selected,
-   `ios16-root-simg` artifacts from GitHub. Verify the supplied SHA-256 files.
+6. Download the `shim-boot-img`, and, when selected,
+   `ios16-root-simg` artifacts from your forked GitHub. Verify the supplied SHA-256 files.
 
 ### 3. Test before flashing
 
@@ -155,4 +183,3 @@ results remain in `NOTES.md`.
   and `s9net`, which `sweetnet` is adapted from.
 - palera1n / Procursus, Sileo, ElleKit, blacktop/darwin-xnu-build.
 
-iOS, the IPSW, Apple's trademarks and the phone's firmware are not part of this repository.
