@@ -100,7 +100,7 @@ jobs:
           shim/build.sh ../shim/out/payload.bin
           sudo ls -l shim/out/shim-boot.img
           sha256sum shim/out/shim-boot.img | tee shim/out/shim-boot.img.sha256
-         sudo python3 tools/unpack_bootv2.py shim/out/shim-boot.img /tmp/chk > /tmp/chk.txt || true
+          sudo python3 tools/unpack_bootv2.py shim/out/shim-boot.img /tmp/chk > /tmp/chk.txt || true
           cat /tmp/chk.txt
 
       - uses: actions/upload-artifact@v4
